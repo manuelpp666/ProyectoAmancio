@@ -88,6 +88,9 @@ export default function RecuperarPassword({ dniSugerido, onNoPuedoEntrar, onIrAL
   const [correoOculto, setCorreoOculto] = useState("");
 
   const [codigo, setCodigo] = useState("");
+  // Cuántos correos con código se mandaron en esta recuperación. Con más de
+  // uno se avisa de que sirve el de cualquiera: el primero puede llegar tarde.
+  const [enviados, setEnviados] = useState(0);
   const [venceCodigo, setVenceCodigo] = useState(0);
   const [puedeReenviar, setPuedeReenviar] = useState(0);
   const [token, setToken] = useState("");
@@ -111,7 +114,7 @@ export default function RecuperarPassword({ dniSugerido, onNoPuedoEntrar, onIrAL
 
   const reiniciar = () => {
     setPaso("dni"); setError(null); setCodigoMuerto(false); setCuentas([]);
-    setElegida(null); setCodigo(""); setToken(""); setNueva(""); setConfirmacion("");
+    setElegida(null); setCodigo(""); setEnviados(0); setToken(""); setNueva(""); setConfirmacion("");
     setVerPassword(false); setTocadoPass({ nueva: false, confirmacion: false });
     setDniTocado(false);
   };
@@ -205,6 +208,9 @@ export default function RecuperarPassword({ dniSugerido, onNoPuedoEntrar, onIrAL
       setPuedeReenviar(t + (Number(datos.reenviar_en) || 60) * 1000);
       setAhora(t);
       setCodigo("");
+      // Si el anterior se anuló (intentos agotados) o venció, este es el
+      // único que vale: se empieza la cuenta de nuevo.
+      setEnviados((n) => (codigoMuerto || codigoVencido || paso !== "codigo" ? 1 : n + 1));
       setCodigoMuerto(false);
       setPaso("codigo");
     } catch (err) {
@@ -536,11 +542,21 @@ export default function RecuperarPassword({ dniSugerido, onNoPuedoEntrar, onIrAL
                   <InsigniaRol cuenta={elegida} />
                   <div className="flex items-start gap-3 rounded-xl bg-[#093E7A]/5 border border-[#093E7A]/15 p-4">
                     <Mail size={20} className="text-[#093E7A] shrink-0 mt-0.5" />
-                    <p className="text-sm text-slate-700 leading-relaxed min-w-0">
-                      Te enviamos un <b>código de verificación</b> a{" "}
-                      <b className="break-all">{correoOculto}</b>. Si no lo ves, revisa también la
-                      carpeta de correo no deseado.
-                    </p>
+                    <div className="text-sm text-slate-700 leading-relaxed min-w-0 space-y-1.5">
+                      <p>
+                        Te enviamos un <b>código de verificación</b> a{" "}
+                        <b className="break-all">{correoOculto}</b>.
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Puede tardar <b>uno o dos minutos</b> en llegar. Si no lo ves, revisa también
+                        la carpeta de correo no deseado.
+                      </p>
+                      {enviados > 1 && (
+                        <p className="text-xs font-bold text-[#093E7A]">
+                          Te enviamos {enviados} correos: sirve el código de cualquiera de ellos.
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div>
