@@ -6,6 +6,7 @@ import Link from "next/link";
 import { User, Lock, GraduationCap, Loader2, AlertCircle } from "lucide-react";
 import SolicitudAcceso from "@/src/components/auth/SolicitudAcceso";
 import RecuperarPassword from "@/src/components/auth/RecuperarPassword";
+import ManualUsuario from "@/src/components/auth/ManualUsuario";
 
 // Imagen de fondo por defecto del panel visual del login
 const DEFAULT_LOGIN_BG =
@@ -37,6 +38,11 @@ export default function LoginPage() {
   // «¿Olvidaste tu contraseña?» manda aquí a quien no tiene correo, para
   // abrir «No puedo entrar» con su DNI ya escrito.
   const [pedidoSolicitud, setPedidoSolicitud] = useState<{ dni: string; vez: number } | null>(null);
+  // Enlaces de YouTube de los manuales (Editor Web -> Inicio de Sesión).
+  const [manuales, setManuales] = useState<{ docente: string | null; alumno: string | null }>({
+    docente: null,
+    alumno: null,
+  });
 
   useEffect(() => {
     setPorCaducidad(
@@ -44,15 +50,25 @@ export default function LoginPage() {
     );
   }, []);
 
-  // Carga la imagen de fondo configurada desde Contenido Web (sección pública)
+  // Imagen de fondo y manuales, configurados en Contenido Web (sección
+  // pública «login»). Una sola petición para todo; si falla, el login sigue
+  // funcionando con el fondo por defecto y sin el botón de manuales.
   useEffect(() => {
-    fetch(`${process.env.NEXT_PUBLIC_API_URL}/configuracion/login`)
+    const control = new AbortController();
+    fetch(`${process.env.NEXT_PUBLIC_API_URL}/configuracion/login`, { signal: control.signal })
       .then((r) => (r.ok ? r.json() : []))
-      .then((data) => {
-        const item = Array.isArray(data) ? data.find((i: any) => i.clave === "login_imagen") : null;
-        if (item?.valor?.trim()) setBgImagen(item.valor.trim());
+      .then((data: unknown) => {
+        const filas = Array.isArray(data) ? (data as { clave?: unknown; valor?: unknown }[]) : [];
+        const valor = (clave: string) => {
+          const v = filas.find((i) => i?.clave === clave)?.valor;
+          return typeof v === "string" && v.trim() ? v.trim() : null;
+        };
+        const fondo = valor("login_imagen");
+        if (fondo) setBgImagen(fondo);
+        setManuales({ docente: valor("login_manual_docente"), alumno: valor("login_manual_alumno") });
       })
       .catch(() => {});
+    return () => control.abort();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -195,6 +211,9 @@ export default function LoginPage() {
                   type="text"
                   required
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full pl-12 pr-4 py-3.5 bg-gray-50 border border-gray-300 rounded-xl outline-none transition-all focus:ring-2 focus:ring-[#093E7A] focus:border-transparent"
@@ -215,6 +234,9 @@ export default function LoginPage() {
                   type="password"
                   required
                   autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full pl-12 pr-4 py-3.5 bg-gray-50 border border-gray-300 rounded-xl outline-none transition-all focus:ring-2 focus:ring-[#093E7A] focus:border-transparent"
@@ -252,6 +274,8 @@ export default function LoginPage() {
           />
 
           <SolicitudAcceso dniSugerido={username} pedido={pedidoSolicitud} />
+
+          <ManualUsuario docente={manuales.docente} alumno={manuales.alumno} />
         </div>
       </section>
     </div>

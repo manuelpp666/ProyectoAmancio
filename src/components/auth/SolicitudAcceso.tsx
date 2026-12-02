@@ -204,16 +204,20 @@ export default function SolicitudAcceso({ dniSugerido, pedido }: Props) {
 
   return (
     <>
-      {/* El botón va en la propia pantalla de login, a la vista y con aspecto
-          de botón. Antes esto era una frase gris que no invitaba a nada. */}
-      <button
-        type="button"
-        onClick={abrir}
-        className="w-full mt-6 flex items-center justify-center gap-2 border-2 border-[#701C32]/20 text-[#701C32] hover:bg-[#701C32] hover:text-white hover:border-[#701C32] font-bold text-sm py-3 rounded-xl transition-all"
-      >
-        <LifeBuoy size={18} />
-        No puedo entrar / Reportar un problema
-      </button>
+      {/* Segunda salida, después de «¿Olvidaste tu contraseña?»: la mayoría
+          lo resuelve sola con el código al correo, y esto lo atiende una
+          persona. Por eso va debajo y más discreto, pero sigue a la vista. */}
+      <p className="mt-3 text-center text-xs text-slate-500 leading-relaxed">
+        ¿Lo intentaste y sigues sin poder entrar?{" "}
+        <button
+          type="button"
+          onClick={abrir}
+          className="inline-flex items-center gap-1 font-bold text-[#093E7A] hover:text-[#701C32] hover:underline underline-offset-2 transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#093E7A]/40"
+        >
+          <LifeBuoy size={14} className="shrink-0" />
+          No puedo entrar / Reportar un problema
+        </button>
+      </p>
 
       {!abierto ? null : (
         <div

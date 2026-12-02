@@ -19,6 +19,35 @@ interface EstadoPrimerIngreso {
   email_actual: string | null;
 }
 
+// Para los campos de contraseña: sin esto, al pulsar el ojo el campo pasa a
+// ser de texto y el teclado del celular pone en mayúscula la primera letra,
+// «corrige» palabras o añade un espacio al elegir una sugerencia. Se guardaba
+// una contraseña distinta de la que la persona creía haber escrito.
+const SIN_AUTOCORRECCION = {
+  autoCapitalize: "none",
+  autoCorrect: "off",
+  spellCheck: false,
+} as const;
+
+const PASSWORD_MIN = 8;
+const PASSWORD_MAX_BYTES = 72;
+
+/** Guarda la contraseña nueva en el gestor del navegador (Chrome, Edge,
+ *  Android). Si no, el navegador seguía rellenando el login con la contraseña
+ *  vieja (el DNI) y la persona entraba «con su contraseña» sin saber que no
+ *  era la nueva. Donde no existe la API, no pasa nada. */
+async function recordarEnNavegador(usuario: string | null, password: string) {
+  try {
+    const w = window as unknown as {
+      PasswordCredential?: new (datos: { id: string; password: string }) => Credential;
+    };
+    if (!usuario || !w.PasswordCredential || !navigator.credentials?.store) return;
+    await navigator.credentials.store(new w.PasswordCredential({ id: usuario, password }));
+  } catch {
+    // El usuario dijo que no, o el navegador no lo permite: no es un error.
+  }
+}
+
 // Ruta de inicio según el rol del usuario
 const homePorRol = (rol: string | null): string => {
   switch (rol) {
@@ -103,9 +132,22 @@ export default function SecurityPage() {
         setStatus({ type: 'error', msg: 'Las contraseñas nuevas no coinciden' });
         return;
       }
-      // Validación local de longitud (para evitar el 422 del back)
-      if (formData.new.length < 8) {
-        setStatus({ type: 'error', msg: 'La nueva contraseña debe tener al menos 8 caracteres' });
+      // Las mismas reglas que el servidor, para avisar sin esperar al 422.
+      if (formData.new !== formData.new.trim()) {
+        setStatus({ type: 'error', msg: 'La contraseña no puede empezar ni terminar con espacios' });
+        return;
+      }
+      if (formData.new.length < PASSWORD_MIN) {
+        setStatus({ type: 'error', msg: `La nueva contraseña debe tener al menos ${PASSWORD_MIN} caracteres` });
+        return;
+      }
+      if (new TextEncoder().encode(formData.new).length > PASSWORD_MAX_BYTES) {
+        setStatus({ type: 'error', msg: 'La contraseña es demasiado larga (máximo 72 caracteres)' });
+        return;
+      }
+      const dni = (username ?? "").replace(/\D+/g, "");
+      if (dni && formData.new === dni) {
+        setStatus({ type: 'error', msg: 'La nueva contraseña no puede ser tu DNI. Elige una distinta' });
         return;
       }
     }
@@ -154,18 +196,22 @@ export default function SecurityPage() {
           setLoading(false);
           return;
         }
+        // Sin await: en algunos navegadores la promesa espera a que la persona
+        // conteste el aviso de «¿Actualizar contraseña?», y la pantalla se
+        // quedaría en «Procesando...» con la contraseña ya cambiada.
+        void recordarEnNavegador(username, formData.new);
       }
 
       setStatus({
         type: 'success',
-        msg: pidePassword && pideCorreo ? 'Contraseña y correo registrados correctamente'
+        msg: pidePassword && pideCorreo ? 'Contraseña y correo registrados. Desde ahora entra con tu nueva contraseña'
           : pideCorreo ? 'Correo registrado correctamente'
-          : 'Contraseña actualizada correctamente',
+          : 'Contraseña actualizada. Desde ahora entra con tu nueva contraseña',
       });
       setFormData({ current: "", new: "", confirm: "", email: "", emailConfirm: "" });
 
       if (esPrimerIngreso) {
-        setTimeout(() => router.replace(homePorRol(role)), 1200);
+        setTimeout(() => router.replace(homePorRol(role)), 2500);
       }
     } catch {
       setStatus({ type: 'error', msg: 'Error de conexión con el servidor' });
@@ -238,6 +284,21 @@ export default function SecurityPage() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Usuario oculto: los gestores de contraseñas lo necesitan para
+              saber DE QUÉ cuenta es la contraseña nueva y actualizar la
+              guardada, en vez de seguir ofreciendo la vieja en el login. */}
+          {pidePassword && (
+            <input
+              type="text"
+              name="username"
+              autoComplete="username"
+              value={username ?? ""}
+              readOnly
+              hidden
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+          )}
           {/* CORREO DE CONTACTO (solo si la cuenta aún no tiene uno) */}
           {pideCorreo && (
             <div className="rounded-xl border border-[#093E7A]/15 bg-[#093E7A]/[0.03] p-4 space-y-4">
@@ -301,6 +362,9 @@ export default function SecurityPage() {
               <input
                 className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-[#093E7A] focus:border-transparent outline-none transition-all pr-12 text-slate-700"
                 type={showPass.current ? "text" : "password"}
+                name="current-password"
+                autoComplete="current-password"
+                {...SIN_AUTOCORRECCION}
                 value={formData.current}
                 onChange={(e) => setFormData({ ...formData, current: e.target.value })}
                 required
@@ -324,6 +388,10 @@ export default function SecurityPage() {
               <input
                 className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-[#093E7A] focus:border-transparent outline-none transition-all pr-12 text-slate-700"
                 type={showPass.new ? "text" : "password"}
+                name="new-password"
+                autoComplete="new-password"
+                {...SIN_AUTOCORRECCION}
+                maxLength={PASSWORD_MAX_BYTES}
                 value={formData.new}
                 onChange={(e) => setFormData({ ...formData, new: e.target.value })}
                 required
@@ -359,6 +427,10 @@ export default function SecurityPage() {
               <input
                 className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-[#093E7A] focus:border-transparent outline-none transition-all pr-12 text-slate-700"
                 type={showPass.confirm ? "text" : "password"}
+                name="confirm-password"
+                autoComplete="new-password"
+                {...SIN_AUTOCORRECCION}
+                maxLength={PASSWORD_MAX_BYTES}
                 value={formData.confirm}
                 onChange={(e) => setFormData({ ...formData, confirm: e.target.value })}
                 required
@@ -401,10 +473,12 @@ async function extraerError(res: Response, porDefecto: string): Promise<string> 
     const data = await res.json();
     if (typeof data.detail === 'string') return data.detail;
     if (Array.isArray(data.detail)) {
-      return data.detail.map((err: FastApiValidationError) => {
-        const campo = err.loc[err.loc.length - 1];
-        return `${campo}: ${err.msg}`;
-      }).join(" | ");
+      // Los validadores del servidor ya escriben el mensaje para la persona;
+      // Pydantic le antepone «Value error, », que no le dice nada.
+      return data.detail
+        .map((err: FastApiValidationError) => String(err.msg ?? "").replace(/^Value error,\s*/i, ""))
+        .filter(Boolean)
+        .join(" | ") || porDefecto;
     }
   } catch { /* respuesta sin cuerpo JSON */ }
   return porDefecto;

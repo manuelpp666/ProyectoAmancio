@@ -5,11 +5,12 @@ import { toast } from "sonner";
 import { Pago, Solicitud } from "@/src/interfaces/finance";
 import { Grado } from "@/src/interfaces/academic";
 import { Tramite } from "@/src/interfaces/tramite";
-import { apiFetch } from "@/src/lib/api";
+import { apiFetch, mensajeDeError } from "@/src/lib/api";
 import { RoleGuard } from '@/src/components/auth/RoleGuard';
 import { usePermisos } from "@/src/hooks/usePermisos";
 import { CampoNumero, leerNumero, aNumero } from "@/src/components/utils/numero";
 import { ConciliacionBCP } from "@/src/components/Finanzas/ConciliacionBCP";
+import { NuevoCobro } from "@/src/components/Finanzas/NuevoCobro";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 
 // --- NUEVA INTERFAZ PARA TIPOS DE PAGO ---
@@ -25,6 +26,17 @@ interface TipoPago {
   activo: boolean;
   periodo_academico: string; // REGULAR / VERANO / AMBOS
 }
+
+// Las fechas sin hora ("2026-12-15") se leen en hora local. Con `new Date`
+// a secas se toman como medianoche de Greenwich, y en Lima (UTC-5) la tabla
+// enseñaba el vencimiento un día antes del que se había guardado.
+const fechaSinHora = (valor?: string | null): Date | null => {
+  if (!valor) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(valor);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(valor);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
 
 const MESES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
@@ -89,6 +101,8 @@ export default function GestionFinancieraPage() {
 
   // Estados para el Modal de Confirmación
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  // Formulario «Nuevo cobro» (deuda nueva o pago recibido en caja)
+  const [isNuevoCobroOpen, setIsNuevoCobroOpen] = useState(false);
   const [pagoAConfirmar, setPagoAConfirmar] = useState<number | null>(null);
 
   // Estados para editar/eliminar pago
@@ -129,7 +143,10 @@ export default function GestionFinancieraPage() {
         toast.success("Pago confirmado y procesos ejecutados");
         fetchPagos(); // Recargar la tabla
       } else {
-        toast.error("No se pudo confirmar el pago");
+        // El servidor dice por qué (ya cobrado, anulado, base caída…).
+        toast.error("No se pudo confirmar el pago", {
+          description: await mensajeDeError(res, `El servidor respondió ${res.status}`),
+        });
       }
     } catch (error) {
       toast.error("Error de conexión con el servidor");
@@ -713,8 +730,28 @@ export default function GestionFinancieraPage() {
           {/* --- TAB: CAJA Y RECAUDACIÓN --- */}
           {tabActiva === "recaudacion" && (
             <div className="space-y-4">
+              {/* Filtros y, al lado, «Nuevo cobro». En pantallas anchas el botón
+                  va a la derecha con la misma altura que el bloque de filtros;
+                  en el celular va arriba y a lo ancho, para no tener que bajar
+                  hasta pasar todos los filtros. Solo lo ve quien tiene
+                  «Caja y Recaudación → Agregar pagos». */}
+              <div className="flex flex-col lg:flex-row gap-4 lg:items-stretch">
+              {puedeCaja.agregar && (
+                <button
+                  type="button"
+                  onClick={() => setIsNuevoCobroOpen(true)}
+                  disabled={isNuevoCobroOpen}
+                  className="order-first lg:order-last shrink-0 lg:w-44 flex lg:flex-col items-center justify-center gap-2 lg:gap-1 bg-[#701C32] hover:bg-[#5a1628] text-white rounded-xl shadow-sm px-4 py-3 transition-colors disabled:opacity-70 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#701C32]/40 focus-visible:ring-offset-2"
+                >
+                  <span className="material-symbols-outlined text-[22px] lg:text-[26px]">add_card</span>
+                  <span className="flex flex-col items-start lg:items-center leading-tight">
+                    <span className="font-bold text-sm">Nuevo cobro</span>
+                    <span className="text-[10px] text-white/75 font-medium">Deuda o pago en caja</span>
+                  </span>
+                </button>
+              )}
               {/* --- BARRA DE FILTROS AVANZADOS --- */}
-              <div className="bg-white p-4 rounded-xl border shadow-sm flex flex-wrap gap-4 items-end">
+              <div className="flex-1 min-w-0 bg-white p-4 rounded-xl border shadow-sm flex flex-wrap gap-4 items-end">
                 {/* Búsqueda por nombre del alumno, DNI o concepto */}
                 <div className="flex-1 min-w-[200px]">
                   <label className="block text-[10px] font-black text-gray-400 uppercase mb-1">Búsqueda rápida</label>
@@ -792,6 +829,7 @@ export default function GestionFinancieraPage() {
                   />
                 </div>
               </div>
+              </div>
 
               <div className="bg-white rounded-xl border shadow-sm overflow-x-auto">
                 <table className="w-full text-left border-collapse min-w-[820px]">
@@ -814,7 +852,7 @@ export default function GestionFinancieraPage() {
                     ) : pagos.map((p: any) => {
                       const hoy = new Date();
                       hoy.setHours(0, 0, 0, 0);
-                      const fechaVenc = p.fecha_vencimiento ? new Date(p.fecha_vencimiento) : null;
+                      const fechaVenc = fechaSinHora(p.fecha_vencimiento);
 
                       // Una cuota vencida puede llegar de dos formas: con el
                       // estado VENCIDO ya guardado —así entraron las 580 de la
@@ -836,7 +874,7 @@ export default function GestionFinancieraPage() {
                           <td className="p-4">
                             <div className="flex flex-col">
                               <span className={`font-medium ${estaVencido ? 'text-red-600' : 'text-gray-600'}`}>
-                                {p.fecha_vencimiento ? new Date(p.fecha_vencimiento).toLocaleDateString() : '---'}
+                                {fechaVenc ? fechaVenc.toLocaleDateString() : '---'}
                               </span>
                               {p.fecha_pago && <span className="text-[10px] text-green-600">Pagado: {new Date(p.fecha_pago).toLocaleDateString()}</span>}
                               {estaVencido && <span className="text-[9px] font-black text-red-500 uppercase leading-none">Vencido</span>}
@@ -1253,6 +1291,28 @@ export default function GestionFinancieraPage() {
           </div>
         </div>
       )}
+
+      {/* --- MODAL NUEVO COBRO --- */}
+      <NuevoCobro
+        // Si mientras tanto le quitan el permiso, el formulario se cierra.
+        abierto={isNuevoCobroOpen && puedeCaja.agregar}
+        onCerrar={() => setIsNuevoCobroOpen(false)}
+        tiposPago={tiposPago}
+        puedeMarcarPagado={puedeCaja.editar}
+        onCreado={(dni, anio) => {
+          // Se deja la tabla apuntando al cobro recién creado: con los filtros
+          // de antes (otro mes, «Pagados»…) podía no aparecer y parecer perdido.
+          const sinCambios =
+            busqueda === (dni || busqueda) && filtroEstado === "TODOS" &&
+            filtroMes === "TODOS" && filtroTipoPago === "TODOS" && anioFiltro === anio;
+          if (dni) setBusqueda(dni);
+          setFiltroEstado("TODOS");
+          setFiltroMes("TODOS");
+          setFiltroTipoPago("TODOS");
+          setAnioFiltro(anio);
+          if (sinCambios) fetchPagos();
+        }}
+      />
 
       {/* --- MODAL CONFIRMACIÓN --- */}
       <ConfirmModal

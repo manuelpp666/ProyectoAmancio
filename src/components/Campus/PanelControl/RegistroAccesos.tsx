@@ -49,6 +49,19 @@ const MOTIVOS: Record<string, string> = {
   PASSWORD_INCORRECTA: "Contraseña incorrecta",
   CUENTA_DESACTIVADA: "Cuenta desactivada",
   BLOQUEADO: "Bloqueado por intentos",
+  // El servidor comprueba en el momento qué tipo de error fue, sin guardar
+  // nunca lo que se escribió (ver motivo_de_fallo en seguridad/service.py).
+  PASSWORD_INICIAL: "Puso su DNI (contraseña anterior)",
+  PASSWORD_MAYUSCULAS: "Bloq Mayús activado",
+  PASSWORD_PRIMERA_LETRA: "Primera letra en otra mayúscula/minúscula",
+  PASSWORD_ESPACIOS: "Un espacio de más",
+};
+
+/** Aciertos que no son una entrada al campus. */
+const CAMBIOS_DE_PASSWORD: Record<string, string> = {
+  PASSWORD_RECUPERADA: "Cambió su contraseña por correo",
+  PASSWORD_INICIAL_CAMBIADA: "Cambió su contraseña inicial",
+  PASSWORD_CAMBIADA: "Cambió su contraseña",
 };
 
 export function RegistroAccesos() {
@@ -328,12 +341,12 @@ export function RegistroAccesos() {
                         )}
                       </td>
                       <td className="py-2.5 pr-3 whitespace-nowrap">
-                        {/* Restablecer la contraseña con el código del correo
-                            se anota como acierto (demostró ser el dueño), pero
-                            no es una entrada y no debe leerse como tal. */}
-                        {a.exito && a.motivo === "PASSWORD_RECUPERADA" ? (
+                        {/* Cambiar la contraseña (con el código del correo o
+                            desde el perfil) se anota como acierto: demostró ser
+                            el dueño. Pero no es una entrada y no se lee así. */}
+                        {a.exito && a.motivo && CAMBIOS_DE_PASSWORD[a.motivo] ? (
                           <span className="inline-flex items-center gap-1 text-[#093E7A] font-bold text-xs">
-                            <KeyRound size={13} /> Cambió su contraseña por correo
+                            <KeyRound size={13} /> {CAMBIOS_DE_PASSWORD[a.motivo]}
                           </span>
                         ) : a.exito ? (
                           <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs">

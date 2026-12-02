@@ -317,11 +317,15 @@ export default function RecuperarPassword({ dniSugerido, onNoPuedoEntrar, onIrAL
 
   return (
     <>
+      {/* Es la primera salida para quien no puede entrar, así que va como
+          botón, justo debajo de «Iniciar Sesión». Antes era un texto pequeño
+          y la gente acababa en «No puedo entrar», que lo atiende una persona. */}
       <button
         type="button"
         onClick={abrir}
-        className="w-full mt-4 text-sm font-bold text-[#093E7A] hover:text-[#701C32] hover:underline transition-colors"
+        className="w-full mt-3 flex items-center justify-center gap-2 border-2 border-[#701C32]/20 text-[#701C32] hover:bg-[#701C32] hover:text-white hover:border-[#701C32] font-bold text-sm py-3 rounded-xl transition-colors"
       >
+        <KeyRound size={18} />
         ¿Olvidaste tu contraseña?
       </button>
 

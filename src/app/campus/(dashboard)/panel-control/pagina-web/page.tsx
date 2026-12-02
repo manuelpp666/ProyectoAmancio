@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { apiFetch } from "@/src/lib/api";
 import { RoleGuard } from '@/src/components/auth/RoleGuard';
 import { usePermisos } from "@/src/hooks/usePermisos";
+import { enlaceYoutube, errorDeEnlaceYoutube, ENLACE_MAX } from "@/src/lib/youtube";
 
 const SECCIONES = [
   {
@@ -25,6 +26,8 @@ const SECCIONES = [
   {
     id: 'login', label: 'Inicio de Sesión', icon: LogIn, campos: [
       { clave: 'login_imagen', label: 'Imagen de Fondo (Login)', tipo: 'image' },
+      { clave: 'login_manual_docente', label: 'Manual de usuario para docentes', tipo: 'youtube' },
+      { clave: 'login_manual_alumno', label: 'Manual de usuario para alumnos y familias', tipo: 'youtube' },
     ]
   },
   {
@@ -123,6 +126,15 @@ export default function GestionWebPage() {
     if (!isDirty) return true; // nada que guardar
     const camposActuales = (SECCIONES.find(s => s.id === tab)?.campos || [])
       .filter(campo => campo.tipo !== 'docentes_visibilidad');
+    // Un enlace mal pegado no se manda: el servidor también lo rechazaría,
+    // pero así se sabe cuál es antes de guardar a medias el resto.
+    const enlaceMalo = camposActuales.find(
+      campo => campo.tipo === 'youtube' && errorDeEnlaceYoutube(getVal(campo.clave))
+    );
+    if (enlaceMalo) {
+      toast.error(`Revisa el enlace de «${enlaceMalo.label}»`);
+      return false;
+    }
     setGuardando(true);
     try {
       await Promise.all(camposActuales.map(async (campo) => {
@@ -294,6 +306,13 @@ export default function GestionWebPage() {
                 
                 {campo.tipo === 'docentes_visibilidad' ? (
                   <EditorVisibilidadDocentes />
+                ) : campo.tipo === 'youtube' ? (
+                  <EditorEnlaceYoutube
+                    id={campo.clave}
+                    label={campo.label}
+                    valor={getVal(campo.clave)}
+                    onChange={(v) => updateField(campo.clave, v)}
+                  />
                 ) : campo.tipo === 'enfoques' || campo.tipo === 'niveles' ? (
                   <EditorListaDinamica
                     tipo={campo.tipo}
@@ -390,6 +409,72 @@ export default function GestionWebPage() {
       </div>
     </div>
     </RoleGuard>
+  );
+}
+
+function EditorEnlaceYoutube({ id, label, valor, onChange }: {
+  id: string; label: string; valor: string; onChange: (v: string) => void;
+}) {
+  // El error se enseña al salir del campo, no a cada tecla mientras pega.
+  const [tocado, setTocado] = useState(false);
+  const error = errorDeEnlaceYoutube(valor);
+  const url = enlaceYoutube(valor);
+  const mostrarError = !!error && tocado;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <label htmlFor={id} className="text-sm font-black text-slate-800 uppercase tracking-tight">
+          {label}
+        </label>
+        <div className="flex items-center gap-1.5 text-[10px] bg-red-50 text-red-600 px-2 py-1 rounded-lg font-bold">
+          <LucideIcons.Youtube size={12} /> ENLACE DE YOUTUBE
+        </div>
+      </div>
+      <div className="relative">
+        <LucideIcons.Link2 size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+        <input
+          id={id}
+          type="url"
+          inputMode="url"
+          maxLength={ENLACE_MAX}
+          value={valor}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={() => setTocado(true)}
+          placeholder="https://www.youtube.com/watch?v=..."
+          aria-invalid={mostrarError}
+          aria-describedby={`${id}-ayuda`}
+          className={`w-full border-2 rounded-2xl pl-12 pr-4 py-3.5 text-sm font-medium outline-none transition-all placeholder:text-slate-400 ${
+            mostrarError
+              ? 'border-red-300 bg-red-50/40 focus:border-red-400 focus:ring-4 focus:ring-red-100'
+              : 'border-slate-100 bg-slate-50/50 focus:bg-white focus:border-[#093E7A] focus:ring-4 focus:ring-[#093E7A]/5'
+          }`}
+        />
+      </div>
+      <div id={`${id}-ayuda`} className="flex flex-wrap items-center justify-between gap-2 px-1">
+        {mostrarError ? (
+          <p className="text-xs font-medium text-red-600 flex items-center gap-1.5">
+            <AlertTriangle size={14} className="shrink-0" /> {error}
+          </p>
+        ) : (
+          <p className="text-xs text-gray-400">
+            {valor.trim()
+              ? "El botón «Manual de usuario» del login abrirá este video en una pestaña nueva."
+              : "Déjalo vacío para no mostrar este manual en el inicio de sesión."}
+          </p>
+        )}
+        {url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs font-bold text-[#093E7A] hover:text-[#701C32] hover:underline flex items-center gap-1"
+          >
+            Probar enlace <LucideIcons.ExternalLink size={12} />
+          </a>
+        )}
+      </div>
+    </div>
   );
 }
 

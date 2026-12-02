@@ -12,7 +12,7 @@ import { RoleGuard } from '@/src/components/auth/RoleGuard';
 import { usePermisos } from "@/src/hooks/usePermisos";
 import { useUser } from "@/src/context/userContext";
 import {
-  CATALOGO_PERMISOS, NodoPermiso, Permisos, NOMBRE_ACCION,
+  CATALOGO_PERMISOS, NodoPermiso, Permisos, nombreAccion,
   normalizar, establecer, estadoCasilla, contarCasillas, permisosCompletos, apagar,
 } from "@/src/config/permisos";
 
@@ -787,7 +787,7 @@ function AccionesPermiso({ nodo, ruta, permisos, onChange, conSangria = false }:
         const rutaAccion = [...ruta, accion];
         const activo = estadoCasilla(permisos, rutaAccion) === "todo";
         return (
-          <label key={accion} className="flex items-center gap-1.5 cursor-pointer group">
+          <label key={accion} title={nodo.ayudaAcciones?.[accion]} className="flex items-center gap-1.5 cursor-pointer group">
             <CasillaPermiso
               estado={activo ? "todo" : "nada"}
               onChange={(v) => onChange(rutaAccion, v)}
@@ -796,11 +796,14 @@ function AccionesPermiso({ nodo, ruta, permisos, onChange, conSangria = false }:
             <span className={`text-[11px] font-medium ${
               activo ? "text-gray-600 group-hover:text-gray-900" : "text-gray-400"
             }`}>
-              {NOMBRE_ACCION[accion]}
+              {nombreAccion(nodo, accion)}
             </span>
           </label>
         );
       })}
+      {nodo.notaAcciones && (
+        <p className="basis-full text-[10px] leading-snug text-gray-400">{nodo.notaAcciones}</p>
+      )}
     </div>
   );
 }

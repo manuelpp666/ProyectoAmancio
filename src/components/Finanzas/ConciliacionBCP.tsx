@@ -34,6 +34,7 @@ export interface SincronizacionCREP {
     vencimiento: string;
     monto: number;
     mora: number;
+    concepto?: string | null;
     tipo: string;
     motivo: string;
   }[];
@@ -43,6 +44,12 @@ export interface SincronizacionCREP {
     vencimiento: string;
     monto: number;
     mora: number;
+    concepto?: string | null;
+    id_pago?: number | null;
+    /** MANUAL = creada desde «Nuevo cobro» en Caja y Recaudación */
+    origen?: "MANUAL" | "SISTEMA";
+    creado_por?: string | null;
+    /** ALTA_NUEVA o ALTA_MANUAL */
     tipo: string;
     motivo: string;
   }[];
@@ -54,6 +61,7 @@ export interface SincronizacionCREP {
     monto_actual: number;
     mora_anterior: number;
     mora_actual: number;
+    concepto?: string | null;
     tipo: string;
     motivo: string;
   }[];
@@ -109,6 +117,25 @@ const FECHA = (iso: string | null) => {
   if (!iso) return "—";
   const [a, m, d] = iso.slice(0, 10).split("-");
   return `${d}/${m}/${a}`;
+};
+
+/**
+ * Cuándo se procesó un reporte, en dos partes (fecha y hora) para la tabla.
+ * Nunca lanza: un dato vacío o ilegible —lotes antiguos, una respuesta
+ * incompleta— se ve como «—» en vez de romper la tabla o enseñar "Invalid Date".
+ */
+const PROCESADO_EL = (iso: string | null | undefined): { fecha: string; hora: string } | null => {
+  if (!iso || typeof iso !== "string") return null;
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return null;
+    return {
+      fecha: d.toLocaleDateString("es-PE", { day: "2-digit", month: "2-digit", year: "numeric" }),
+      hora: d.toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" }),
+    };
+  } catch {
+    return null;
+  }
 };
 
 const FECHA_HORA = (iso: string | null) => {
@@ -190,15 +217,23 @@ export function ConciliacionBCP() {
   // volver a preguntar, porque los suyos acaban de pasar a «ya enviados».
   const [tokenCambios, setTokenCambios] = useState(0);
 
+  // Cerrojo contra el doble clic: el estado `incorporando` tarda un render en
+  // deshabilitar el botón y dos clics seguidos crearían dos CREP oficiales.
+  const incorporandoRef = useRef(false);
+
   const ejecutarIncorporacion = async () => {
+    if (incorporandoRef.current) return;
+    incorporandoRef.current = true;
     setIncorporando(true);
     try {
-      const res = await apiFetch("/finance/crep/incorporar-cambios", {
-        method: "POST",
-      });
+      let res: Response;
+      try {
+        res = await apiFetch("/finance/crep/incorporar-cambios", { method: "POST" });
+      } catch {
+        throw new Error("No se pudo contactar con el servidor. No se incorporó nada; revisa tu conexión e inténtalo de nuevo.");
+      }
       if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.detail || "No se pudieron incorporar los cambios al CREP");
+        throw new Error(await mensajeDeError(res, "No se pudieron incorporar los cambios al CREP"));
       }
       const data = await res.json();
       const manuales = data.ajustes_manuales_incorporados ?? 0;
@@ -210,8 +245,12 @@ export function ConciliacionBCP() {
       setTokenCambios((n) => n + 1);
       cargar();
     } catch (error: any) {
-      toast.error(error.message || "Error al incorporar cambios");
+      toast.error(error?.message || "Error al incorporar cambios", { duration: 9000 });
+      // Lo que se veía puede haber cambiado (otra persona incorporó, se creó
+      // un cobro…): se vuelve a leer para no decidir sobre datos viejos.
+      cargar();
     } finally {
+      incorporandoRef.current = false;
       setIncorporando(false);
     }
   };
@@ -436,6 +475,7 @@ export function ConciliacionBCP() {
   const cambiosSnapshot = resumen?.sincronizacion_crep?.total_cambios_pendientes ?? 0;
   const cambiosManuales = resumen?.ajustes_manuales_pendientes ?? 0;
   const haySelloPendiente = cambiosSnapshot > 0 || cambiosManuales > 0;
+  const altasManuales = (resumen?.sincronizacion_crep?.altas ?? []).filter((a) => a.origen === "MANUAL").length;
 
   if (cargando) {
     return <div className="py-20 text-center text-gray-400 animate-pulse font-bold">
@@ -668,7 +708,7 @@ export function ConciliacionBCP() {
                 </h4>
                 <p className="text-xs text-amber-800 mt-0.5">
                   {cambiosSnapshot > 0 && (
-                    <>Hay {resumen?.sincronizacion_crep?.bajas.length || 0} baja(s) por retiros o eliminaciones y {resumen?.sincronizacion_crep?.altas.length || 0} alta(s) nuevas detectadas desde la última generación. </>
+                    <>Hay {resumen?.sincronizacion_crep?.bajas.length || 0} baja(s) por retiros o eliminaciones y {resumen?.sincronizacion_crep?.altas.length || 0} alta(s) nuevas detectadas desde la última generación{altasManuales > 0 ? ` (${altasManuales} creada(s) a mano en Caja)` : ""}. </>
                   )}
                   {cambiosManuales > 0 && (
                     <>{cambiosSnapshot > 0 ? "Además hay" : "Hay"} {cambiosManuales} cambio(s) hecho(s) a mano sin marcar como enviados (paso 4).</>
@@ -726,10 +766,17 @@ export function ConciliacionBCP() {
                     ))}
                     {resumen?.sincronizacion_crep?.altas.map((a, idx) => (
                       <tr key={`a-${idx}`} className="hover:bg-green-50/40">
-                        <td className="px-3 py-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-green-100 text-green-700">
-                            ALTA
-                          </span>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          {a.origen === "MANUAL" ? (
+                            <span title="Creada desde «Nuevo cobro» en Caja y Recaudación"
+                                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#FFF1E3] text-[#701C32] border border-[#701C32]/20">
+                              ALTA · CAJA
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-green-100 text-green-700">
+                              ALTA
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2 font-bold text-gray-800">{a.nombre}</td>
                         <td className="px-3 py-2 text-gray-500">{a.documento}</td>
@@ -816,6 +863,7 @@ export function ConciliacionBCP() {
                 <tr>
                   <th className="text-left px-4 py-2 font-bold">Archivo</th>
                   <th className="text-left px-3 py-2 font-bold">Del día</th>
+                  <th className="text-left px-3 py-2 font-bold">Procesado</th>
                   <th className="text-right px-3 py-2 font-bold">Cobros</th>
                   <th className="text-right px-3 py-2 font-bold">Monto</th>
                   <th className="text-right px-3 py-2 font-bold">Aplicados</th>
@@ -829,6 +877,19 @@ export function ConciliacionBCP() {
                     <td className="px-4 py-2 font-medium text-gray-700 max-w-[16rem] truncate"
                         title={l.archivo}>{l.archivo}</td>
                     <td className="px-3 py-2 text-gray-600">{FECHA(l.fecha_reporte)}</td>
+                    <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
+                      {(() => {
+                        const p = PROCESADO_EL(l.fecha_carga);
+                        return p ? (
+                          <>
+                            {p.fecha}
+                            <span className="ml-1.5 text-xs text-gray-400">{p.hora}</span>
+                          </>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        );
+                      })()}
+                    </td>
                     <td className="px-3 py-2 text-right text-gray-600">{l.registros}</td>
                     <td className="px-3 py-2 text-right text-gray-600">{SOLES(l.monto)}</td>
                     <td className="px-3 py-2 text-right font-bold text-green-700">{l.aplicados}</td>
@@ -1142,7 +1203,7 @@ export function ConciliacionBCP() {
                 <p className="font-bold text-gray-700">Resumen de la actualización a incorporar:</p>
                 <ul className="list-disc pl-4 text-gray-600 space-y-1">
                   <li><b>{resumen?.sincronizacion_crep?.bajas.length || 0} cuotas</b> dadas de baja por retiros de alumnos o eliminaciones.</li>
-                  <li><b>{resumen?.sincronizacion_crep?.altas.length || 0} cuotas nuevas</b> generadas en el sistema.</li>
+                  <li><b>{resumen?.sincronizacion_crep?.altas.length || 0} cuotas nuevas</b> generadas en el sistema{altasManuales > 0 ? <>, de ellas <b>{altasManuales}</b> creada(s) a mano en Caja y Recaudación</> : null}.</li>
                   <li><b>{resumen?.sincronizacion_crep?.modificaciones.length || 0} cuotas modificadas</b> en importe o mora.</li>
                   <li><b>{cambiosManuales} cambio(s) hecho(s) a mano</b> que quedarán marcados como enviados.</li>
                 </ul>

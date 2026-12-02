@@ -36,7 +36,21 @@ export interface NodoPermiso {
   hijos?: NodoPermiso[];
   /** Acciones que se pueden permitir por separado en esta pestaña */
   acciones?: Accion[];
+  /**
+   * Nombre propio de cada acción en esta pestaña, cuando «Agregar» a secas no
+   * dice qué se agrega. Solo cambia el texto de la casilla; la clave que se
+   * guarda sigue siendo agregar/editar/eliminar.
+   */
+  nombresAcciones?: Partial<Record<Accion, string>>;
+  /** Qué permite exactamente cada acción (se enseña al pasar el ratón). */
+  ayudaAcciones?: Partial<Record<Accion, string>>;
+  /** Aclaración corta bajo las casillas; a diferencia de la ayuda, se ve también en el celular. */
+  notaAcciones?: string;
 }
+
+/** Texto de la casilla de una acción, con el nombre propio de la pestaña si lo tiene. */
+export const nombreAccion = (nodo: NodoPermiso, accion: Accion): string =>
+  nodo.nombresAcciones?.[accion] || NOMBRE_ACCION[accion];
 
 const TODAS: Accion[] = ["agregar", "editar", "eliminar"];
 
@@ -77,7 +91,21 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
       { id: "config", label: "Tarifario / Trámites", acciones: ["agregar", "editar"] },
       { id: "solicitudes", label: "Atención de Solicitudes", acciones: ["editar"] },
       { id: "tipos_pagos", label: "Tipos de Pagos", acciones: TODAS },
-      { id: "recaudacion", label: "Caja y Recaudación", acciones: TODAS },
+      // Agregar pagos = botón «Nuevo cobro» (crear deudas). Registrar un pago
+      // ya recibido en caja pide además «Cobrar y editar», igual que
+      // «Confirmar pago». El servidor lo comprueba en finance/router.py.
+      {
+        id: "recaudacion",
+        label: "Caja y Recaudación",
+        acciones: TODAS,
+        nombresAcciones: { agregar: "Agregar pagos", editar: "Cobrar y editar", eliminar: "Eliminar pagos" },
+        ayudaAcciones: {
+          agregar: "Botón «Nuevo cobro»: crear deudas que el apoderado paga en el banco.",
+          editar: "Confirmar pagos en caja, editar cuotas y, junto con «Agregar pagos», registrar pagos ya recibidos.",
+          eliminar: "Borrar cuotas de la tabla de recaudación.",
+        },
+        notaAcciones: "«Agregar pagos» muestra el botón Nuevo cobro. Para registrar un pago ya recibido en caja hace falta también «Cobrar y editar».",
+      },
       { id: "conciliacion", label: "Conciliación BCP", acciones: ["agregar", "editar"] },
     ],
   },
