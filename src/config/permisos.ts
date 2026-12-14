@@ -151,6 +151,14 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
   { id: "chatbot", label: "Gestionar Chatbot", acciones: ["agregar", "eliminar"] },
   { id: "mensajeria", label: "Mensajería" },
   { id: "seguridad", label: "Seguridad de las cuentas", acciones: ["editar"] },
+  // Encender o apagar los avisos (campana y correos) que manda el sistema.
+  {
+    id: "notificaciones",
+    label: "Notificaciones",
+    acciones: ["editar"],
+    nombresAcciones: { editar: "Activar y desactivar" },
+    ayudaAcciones: { editar: "Encender o apagar cada aviso de la campana y de los correos, por rol." },
+  },
 ];
 
 export type Permisos = Record<string, unknown>;

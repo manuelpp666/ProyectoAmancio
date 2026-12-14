@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import {
   UserPlus, Edit, ShieldCheck, BookOpen, Briefcase, HeartHandshake, Power, PowerOff, X, Search,
-  LayoutDashboard, Users, UserCog, ClipboardList, GraduationCap, Globe, Bot, MessageSquare, KeyRound,
+  LayoutDashboard, Users, UserCog, ClipboardList, GraduationCap, Globe, Bot, MessageSquare, KeyRound, Bell,
 } from "lucide-react";
 import { Personal } from "@/src/interfaces/personal";
 import { TipoPersonal } from "@/src/interfaces/personal";
@@ -627,6 +627,7 @@ const ICONO_APARTADO: Record<string, any> = {
   chatbot: Bot,
   mensajeria: MessageSquare,
   seguridad: ShieldCheck,
+  notificaciones: Bell,
 };
 
 /** Fila de un apartado sin pestañas, dentro de la lista de accesos directos. */

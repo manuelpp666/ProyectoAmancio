@@ -12,7 +12,8 @@ import {
   ClipboardList,
   UserCog,
   MessageSquare,
-  ShieldCheck
+  ShieldCheck,
+  Bell
 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { usePermisos } from "@/src/hooks/usePermisos";
@@ -204,6 +205,17 @@ export function AsidePanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =
               icon={<ShieldCheck size={20} />}
               label="Seguridad"
               active={enRuta(`${BASE}/seguridad`)}
+              onClick={onClose}
+            />
+          )}
+
+          {/* 10. Notificaciones que manda el sistema */}
+          {tienePermiso('notificaciones') && (
+            <SidebarLink
+              href={`${BASE}/notificaciones`}
+              icon={<Bell size={20} />}
+              label="Notificaciones"
+              active={enRuta(`${BASE}/notificaciones`)}
               onClick={onClose}
             />
           )}

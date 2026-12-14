@@ -1,6 +1,6 @@
 "use client";
 import { usePermisos } from "@/src/hooks/usePermisos";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Nivel, Seccion, AnioEscolar, Grado, Bimestre, BimestresResponse } from "@/src/interfaces/academic";
 import GradoCard from "@/src/components/Academic/GradoCard";
 import { toast } from "sonner";
@@ -10,6 +10,40 @@ import { apiFetch, mensajeDeError } from "@/src/lib/api";
 import { RoleGuard } from '@/src/components/auth/RoleGuard';
 import { ConfirmModal } from "@/src/components/utils/ConfirmModal";
 import { CampoNumero, leerNumero, aNumero } from "@/src/components/utils/numero";
+
+/** Lo que hizo el cierre de un año, tal como lo manda el servidor en el 409. */
+interface ResumenCierre {
+  id_anio_escolar: string;
+  fecha_cierre: string | null;
+  docentes: number;
+  evaluaciones: number;
+  desaprobados: number;
+  recuperados: number;
+  cursos: number;
+  correos: number;
+  avisos?: string[];
+}
+
+const mensajeReapertura = (r: ResumenCierre): string => {
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const fecha = r.fecha_cierre ? new Date(r.fecha_cierre) : null;
+  const cuando = fecha && !Number.isNaN(fecha.getTime())
+    ? ` el ${fecha.toLocaleDateString("es-PE")} a las ${fecha.toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" })}`
+    : "";
+  const lineas = [
+    `El año ${r.id_anio_escolar} se cerró${cuando}. Con las fechas nuevas vuelve a estar en curso, así que se deshará lo que hizo el cierre:`,
+    "",
+    `• Se reactivarán ${n(r.docentes)} docente(s).`,
+    `• Se anulará la evaluación de fin de año de ${n(r.evaluaciones)} alumno(s) y ${n(r.desaprobados)} curso(s) desaprobado(s).`,
+  ];
+  if (n(r.recuperados)) lineas.push(`• ${n(r.recuperados)} curso(s) dejarán de figurar como recuperados en verano.`);
+  if (n(r.correos)) {
+    lineas.push("", `Los ${n(r.correos)} correo(s) que ya recibieron los apoderados no se pueden recuperar.`);
+  }
+  for (const aviso of Array.isArray(r.avisos) ? r.avisos : []) lineas.push("", `⚠ ${aviso}`);
+  lineas.push("", "Cuando el año termine de verdad se volverá a cerrar con las notas completas.");
+  return lineas.join("\n");
+};
 
 export default function GestionAcademicaPage() {
   // Qué puede hacer aquí. El servidor lo comprueba igual; esto solo evita
@@ -48,6 +82,10 @@ export default function GestionAcademicaPage() {
     fecha_fin: "",
     tipo: "REGULAR"
   });
+
+  // Reabrir un año ya cerrado: el servidor pide confirmar antes de deshacer el cierre.
+  const [confirmReapertura, setConfirmReapertura] = useState<{ abierto: boolean; mensaje: string }>({ abierto: false, mensaje: "" });
+  const guardandoAnioRef = useRef(false);
 
   // --- MODAL INSCRIPCIONES ---
   const [isInscripcionModalOpen, setIsInscripcionModalOpen] = useState(false);
@@ -359,26 +397,55 @@ export default function GestionAcademicaPage() {
 
   const handleEditarAnio = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!anioSeleccionado) return;
+    await guardarFechasAnio(false);
+  };
+
+  /**
+   * Guarda las fechas del año. Si el año ya se cerró y las fechas nuevas lo
+   * vuelven a abrir, el servidor responde 409 con lo que hizo el cierre; se
+   * enseña para confirmar y, si se acepta, se reenvía con revertir_cierre.
+   */
+  const guardarFechasAnio = async (revertirCierre: boolean) => {
+    if (!anioSeleccionado || guardandoAnioRef.current) return;
+    guardandoAnioRef.current = true;
     try {
       const res = await apiFetch(`/academic/anios/${anioSeleccionado}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editarAnioData)
+        body: JSON.stringify({ ...editarAnioData, revertir_cierre: revertirCierre })
       });
       if (res.ok) {
-        toast.success("Fechas del año académico actualizadas");
+        // Las fechas ya se guardaron aunque lo de abajo falle; solo hay que avisar.
+        const data = await res.json().catch(() => ({}));
+        const rev = data?.cierre_revertido;
+        if (rev) {
+          toast.success(
+            `Año reabierto: ${rev.docentes} docente(s) reactivado(s) y ${rev.evaluaciones} evaluación(es) de fin de año anulada(s).`
+          );
+        } else {
+          toast.success("Fechas del año académico actualizadas");
+        }
         setIsEditarAnioModalOpen(false);
         refreshAnios();
-        // Las fechas ya se guardaron aunque esto falle; solo hay que avisar.
-        const data = await res.json().catch(() => ({}));
         if (data?.conducta === null) {
           toast.warning("No se pudieron reacomodar las notas de conducta a las fechas nuevas. Vuelve a guardar para reintentarlo.");
         }
-      } else {
-        toast.error(await mensajeDeError(res, "Error al actualizar fechas"));
+        return;
       }
-    } catch (error) { toast.error("Error de conexión"); }
+      if (res.status === 409) {
+        const cuerpo = await res.clone().json().catch(() => null);
+        const det = cuerpo?.detail;
+        if (det && typeof det === "object" && det.codigo === "CIERRE_POR_REVERTIR" && det.resumen) {
+          setConfirmReapertura({ abierto: true, mensaje: mensajeReapertura(det.resumen) });
+          return;
+        }
+      }
+      toast.error(await mensajeDeError(res, "Error al actualizar fechas"));
+    } catch {
+      toast.error("No hay conexión con el servidor. No se guardó nada.");
+    } finally {
+      guardandoAnioRef.current = false;
+    }
   };
 
   const handleGuardarInscripcion = async (e: React.FormEvent) => {
@@ -1278,6 +1345,16 @@ export default function GestionAcademicaPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={confirmReapertura.abierto}
+        onClose={() => setConfirmReapertura({ abierto: false, mensaje: "" })}
+        onConfirm={() => { guardarFechasAnio(true); }}
+        type="warning"
+        title="Reabrir el año académico"
+        message={confirmReapertura.mensaje}
+        confirmText="Sí, reabrir y deshacer"
+      />
 
       <ConfirmModal
         isOpen={confirmSeccion.abierto}
