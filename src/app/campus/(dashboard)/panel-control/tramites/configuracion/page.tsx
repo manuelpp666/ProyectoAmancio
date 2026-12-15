@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ConfirmModal } from "@/src/components/utils/ConfirmModal";
 import { toast } from "sonner";
 import { Pago, Solicitud } from "@/src/interfaces/finance";
@@ -196,7 +196,10 @@ export default function GestionFinancieraPage() {
   useEffect(() => {
     if (tabActiva === "config") { fetchTramites(); fetchGrados(); }
     if (tabActiva === "solicitudes") fetchSolicitudes();
-    if (tabActiva === "recaudacion") { fetchPagos(); fetchTiposPago(); } // Cargamos tiposPago para el filtro
+    // Los pagos los carga el efecto con espera de más abajo, que también se
+    // dispara al abrir la pestaña. Antes se pedían aquí además, así que al
+    // entrar salían dos peticiones de la lista completa del año.
+    if (tabActiva === "recaudacion") fetchTiposPago(); // Cargamos tiposPago para el filtro
     if (tabActiva === "tipos-pagos") fetchTiposPago();
   }, [tabActiva]);
 
@@ -236,7 +239,17 @@ export default function GestionFinancieraPage() {
     } catch { toast.error("Error cargando los tipos de pago"); }
   };
 
+  // Petición de pagos en curso. Cada búsqueda cancela la anterior y, por si
+  // la respuesta ya venía de camino, solo se pinta la de la última petición.
+  // Sin esto, la lista completa del año (que tarda varios segundos) llegaba
+  // DESPUÉS de la búsqueda por DNI y la tabla volvía sola a la lista general.
+  const peticionPagos = useRef<AbortController | null>(null);
+
   const fetchPagos = async () => {
+    peticionPagos.current?.abort();
+    const peticion = new AbortController();
+    peticionPagos.current = peticion;
+    const vigente = () => peticionPagos.current === peticion;
     setIsLoading(true);
     try {
       const params = new URLSearchParams();
@@ -250,9 +263,12 @@ export default function GestionFinancieraPage() {
       // criterio_fecha ya no se envía: el backend elige la fecha adecuada
       // según el estado (pagados por fecha de pago, deudas por vencimiento).
 
-      const res = await apiFetch(`/finance/pagos/?${params.toString()}`);
+      const res = await apiFetch(`/finance/pagos/?${params.toString()}`, { signal: peticion.signal });
+      if (!vigente()) return;
       if (res.ok) {
-        setPagos(await res.json());
+        const datos = await res.json();
+        if (!vigente()) return;
+        setPagos(Array.isArray(datos) ? datos : []);
       } else {
         // Antes un 4xx/5xx se ignoraba en silencio y la tabla quedaba vacía
         // sin explicación. Ahora se muestra el detalle que manda el servidor.
@@ -261,15 +277,21 @@ export default function GestionFinancieraPage() {
           const err = await res.json();
           if (typeof err?.detail === "string") detalle = err.detail;
         } catch { /* respuesta sin cuerpo JSON */ }
+        if (!vigente()) return;
         setPagos([]);
         toast.error("No se pudieron cargar los pagos", { description: detalle });
       }
-    } catch {
+    } catch (e) {
+      // Cancelada a propósito por una búsqueda más nueva: no es un error.
+      if (!vigente() || (e instanceof DOMException && e.name === "AbortError")) return;
       toast.error("Error al filtrar pagos", {
         description: "No se pudo contactar con el servidor.",
       });
     } finally {
-      setIsLoading(false);
+      if (vigente()) {
+        setIsLoading(false);
+        peticionPagos.current = null;
+      }
     }
   };
 

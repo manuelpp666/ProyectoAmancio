@@ -66,7 +66,17 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
       { id: "postulantes", label: "Solicitudes de Admisión", acciones: ["editar"] },
       { id: "renovaciones", label: "Renovaciones de Matrícula", acciones: ["editar"] },
       { id: "verano", label: "Inscripciones de Verano", acciones: ["editar"] },
-      { id: "notas", label: "Notas Finales" },
+      {
+        id: "notas",
+        label: "Notas Finales",
+        // Las notas solo se leen aquí; «editar» es decidir si los alumnos las
+        // ven en su campus (y si solo con los pagos al día).
+        acciones: ["editar"],
+        nombresAcciones: { editar: "Cambiar visibilidad" },
+        ayudaAcciones: {
+          editar: "Activar o desactivar que los alumnos vean sus notas en el campus, y si solo las ven con los pagos al día.",
+        },
+      },
       { id: "asistencia", label: "Reporte de Asistencia" },
       { id: "faltas", label: "Catálogo de Faltas", acciones: TODAS },
     ],

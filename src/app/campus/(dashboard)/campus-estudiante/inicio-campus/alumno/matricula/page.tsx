@@ -1,14 +1,26 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+/**
+ * Matrícula del alumno: su matrícula actual y las dos inscripciones para el
+ * año siguiente, cada una con su botón:
+ *
+ *   - Año REGULAR: envía una solicitud de renovación que aprueba el colegio
+ *     (al aprobarla se crean la matrícula y su cobro). Exige estar al día.
+ *   - VERANO: inscripción directa con su pago fijo. No exige estar al día.
+ *
+ * Son independientes: si las dos inscripciones están abiertas, puede hacer
+ * las dos. Cada tarjeta carga por separado, así que si una falla la otra
+ * sigue funcionando. El servidor revisa todo de nuevo al enviar.
+ */
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useUser } from "@/src/context/userContext";
 import { toast } from "sonner";
 import {
   Loader2, GraduationCap, CalendarCheck, ArrowRight, Send, X,
   CheckCircle, Clock, XCircle, AlertCircle, FileText, School, BadgeCheck, Lock, CalendarClock,
-  AlertTriangle, Wallet
+  AlertTriangle, Wallet, RefreshCw, Sun
 } from "lucide-react";
 import Link from "next/link";
-import { apiFetch } from "@/src/lib/api";
+import { apiFetch, mensajeDeError } from "@/src/lib/api";
 
 interface SolicitudMatricula {
   id_solicitud_matricula: number;
@@ -20,6 +32,13 @@ interface SolicitudMatricula {
   fecha_solicitud: string;
 }
 
+interface PagoVencido {
+  id_pago: number;
+  concepto: string;
+  monto: number;
+  fecha_vencimiento?: string | null;
+}
+
 interface InfoRenovacion {
   alumno: { id_alumno: number; nombres: string; apellidos: string; dni?: string };
   matricula_actual: {
@@ -29,8 +48,8 @@ interface InfoRenovacion {
     estado: string;
     tipo: string;
   } | null;
-  anio_destino: string;
-  grado_destino?: string;
+  anio_destino: string | null;
+  grado_destino?: string | null;
   egresa: boolean;
   repite?: boolean;
   condicion_academica?: string | null;
@@ -42,19 +61,32 @@ interface InfoRenovacion {
   inscripciones_abiertas: boolean;
   inscripcion_inicio?: string | null;
   inscripcion_fin?: string | null;
-  // Estado de cuenta: con cargos vencidos no se puede renovar
   al_dia: boolean;
   deuda_vencida: number;
   pagos_vencidos: PagoVencido[];
   solicitudes: SolicitudMatricula[];
 }
 
-interface PagoVencido {
-  id_pago: number;
-  concepto: string;
-  monto: number;
-  fecha_vencimiento?: string | null;
+interface CursoVerano { id_curso: number; nombre: string }
+
+interface EstadoVerano {
+  disponible: boolean;
+  abierto: boolean;
+  id_anio_escolar: string | null;
+  inicio_inscripcion: string | null;
+  fin_inscripcion: string | null;
+  ya_inscrito: boolean;
+  estado_solicitud: string | null;
+  condicion?: "NORMAL" | "REQUIERE_NIVELACION" | "REPITE";
+  elegible?: boolean;
+  mensaje?: string;
+  cursos_nivelacion?: CursoVerano[];
+  id_grado: number | null;
+  grado_nombre: string | null;
+  grupo_label?: string | null;
 }
+
+type Modalidad = "CURSOS" | "TALLER" | "CURSOS_Y_TALLER";
 
 const soles = (n: number) =>
   `S/ ${Number(n || 0).toLocaleString("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -64,45 +96,239 @@ const formatearFecha = (fecha?: string | null) =>
     ? new Date(fecha + "T00:00:00").toLocaleDateString("es-PE", { day: "numeric", month: "long", year: "numeric" })
     : "";
 
+/** Aviso de color de las tarjetas (ventana de inscripción, deuda…). */
+function Aviso({ tono, icono, children }: {
+  tono: "verde" | "ambar" | "rojo" | "gris" | "azul";
+  icono: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const colores = {
+    verde: "bg-green-50 border-green-100 text-green-800",
+    ambar: "bg-amber-50 border-amber-100 text-amber-800",
+    rojo: "bg-red-50 border-red-100 text-red-700",
+    gris: "bg-gray-50 border-gray-100 text-gray-600",
+    azul: "bg-blue-50 border-blue-100 text-blue-900",
+  }[tono];
+  return (
+    <div className={`border rounded-xl p-3 flex items-start gap-2 text-xs leading-relaxed ${colores}`}>
+      <span className="shrink-0 mt-0.5">{icono}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+/** Texto de la ventana de inscripción de un año. */
+function VentanaInscripcion({ estado, inicio, fin }: {
+  estado: "NO_CONFIGURADO" | "PROXIMAMENTE" | "ABIERTA" | "CERRADA";
+  inicio?: string | null;
+  fin?: string | null;
+}) {
+  if (estado === "ABIERTA") {
+    return (
+      <Aviso tono="verde" icono={<CalendarCheck size={16} className="text-green-600" />}>
+        <span className="font-bold">Inscripciones abiertas</span>{fin ? ` hasta el ${formatearFecha(fin)}.` : "."}
+      </Aviso>
+    );
+  }
+  if (estado === "PROXIMAMENTE") {
+    return (
+      <Aviso tono="ambar" icono={<CalendarClock size={16} className="text-amber-600" />}>
+        <span className="font-bold">Inscripciones próximamente.</span>
+        {inicio ? ` Abren el ${formatearFecha(inicio)}.` : " Aún no tienen fecha."}
+      </Aviso>
+    );
+  }
+  if (estado === "CERRADA") {
+    return (
+      <Aviso tono="rojo" icono={<Lock size={16} className="text-red-500" />}>
+        <span className="font-bold">Inscripciones cerradas</span>
+        {fin ? ` desde el ${formatearFecha(fin)}.` : "."} Acércate a secretaría.
+      </Aviso>
+    );
+  }
+  return (
+    <Aviso tono="gris" icono={<Clock size={16} className="text-gray-400" />}>
+      El colegio aún no ha habilitado las fechas de inscripción.
+    </Aviso>
+  );
+}
+
+/** Tarjeta vacía/centrada para los estados que no tienen botón. */
+function Centrado({ icono, titulo, children }: { icono: React.ReactNode; titulo: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
+      {icono}
+      <h3 className="font-black text-gray-800 mb-1 mt-3">{titulo}</h3>
+      {children && <div className="text-sm text-gray-500 max-w-md">{children}</div>}
+    </div>
+  );
+}
+
+function ErrorConReintento({ mensaje, onReintentar }: { mensaje: string; onReintentar: () => void }) {
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center text-center py-6 gap-3">
+      <AlertCircle size={36} className="text-red-500" />
+      <p className="text-sm text-gray-600 max-w-sm">{mensaje}</p>
+      <button
+        type="button"
+        onClick={onReintentar}
+        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50"
+      >
+        <RefreshCw size={14} /> Reintentar
+      </button>
+    </div>
+  );
+}
+
 export default function MatriculaPage() {
   const { id_usuario, loading: userLoading } = useUser();
+
+  // --- Año regular (renovación) ---
   const [info, setInfo] = useState<InfoRenovacion | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Modal de solicitud
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [cargandoInfo, setCargandoInfo] = useState(true);
+  const [errorInfo, setErrorInfo] = useState<string | null>(null);
+  const [modalRegular, setModalRegular] = useState(false);
   const [comentario, setComentario] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [enviandoRegular, setEnviandoRegular] = useState(false);
+  const enviandoRegularRef = useRef(false);
 
-  // --- Inscripción a verano ---
-  const [verano, setVerano] = useState<any>(null);
-  const [veranoCursos, setVeranoCursos] = useState<{ fijos: any[]; talleres: any[] }>({ fijos: [], talleres: [] });
-  const [modalidadVerano, setModalidadVerano] = useState<"CURSOS" | "TALLER" | "CURSOS_Y_TALLER">("CURSOS");
+  // --- Verano ---
+  const [verano, setVerano] = useState<EstadoVerano | null>(null);
+  const [cargandoVerano, setCargandoVerano] = useState(true);
+  const [errorVerano, setErrorVerano] = useState<string | null>(null);
+  const [modalVerano, setModalVerano] = useState(false);
+  const [veranoCursos, setVeranoCursos] = useState<{ fijos: CursoVerano[]; talleres: CursoVerano[] } | null>(null);
+  const [cargandoCursos, setCargandoCursos] = useState(false);
+  const [errorCursos, setErrorCursos] = useState<string | null>(null);
+  const [modalidadVerano, setModalidadVerano] = useState<Modalidad>("CURSOS");
   const [cursosSelV, setCursosSelV] = useState<number[]>([]);
   const [talleresSelV, setTalleresSelV] = useState<number[]>([]);
-  const [veranoSubmitting, setVeranoSubmitting] = useState(false);
+  const [enviandoVerano, setEnviandoVerano] = useState(false);
+  const enviandoVeranoRef = useRef(false);
   const toggle = (arr: number[], id: number) => arr.includes(id) ? arr.filter(x => x !== id) : [...arr, id];
+
+  const fetchInfo = useCallback(async () => {
+    if (!id_usuario) return;
+    setCargandoInfo(true);
+    setErrorInfo(null);
+    try {
+      const res = await apiFetch(`/enrollment/renovacion/${id_usuario}`);
+      if (!res.ok) {
+        setErrorInfo(await mensajeDeError(res, "No se pudo cargar tu información de matrícula."));
+        return;
+      }
+      setInfo(await res.json());
+    } catch {
+      setErrorInfo("No se pudo conectar con el servidor.");
+    } finally {
+      setCargandoInfo(false);
+    }
+  }, [id_usuario]);
 
   const fetchVerano = useCallback(async () => {
     if (!id_usuario) return;
+    setCargandoVerano(true);
+    setErrorVerano(null);
     try {
       const res = await apiFetch(`/verano/estado-inscripcion/${id_usuario}`);
-      if (res.ok) {
-        const data = await res.json();
-        setVerano(data);
-        if (data?.disponible && data?.abierto && data?.elegible && data?.condicion === "NORMAL" && data?.id_grado) {
-          const rc = await apiFetch(`/verano/cursos/${data.id_grado}`);
-          if (rc.ok) setVeranoCursos(await rc.json());
-        }
+      if (!res.ok) {
+        setErrorVerano(await mensajeDeError(res, "No se pudo cargar la inscripción de verano."));
+        return;
       }
-    } catch { /* silencioso */ }
+      setVerano(await res.json());
+      setVeranoCursos(null); // se vuelven a pedir al abrir el formulario
+    } catch {
+      setErrorVerano("No se pudo conectar con el servidor.");
+    } finally {
+      setCargandoVerano(false);
+    }
   }, [id_usuario]);
 
+  useEffect(() => {
+    if (!userLoading && id_usuario) { fetchInfo(); fetchVerano(); }
+  }, [userLoading, id_usuario, fetchInfo, fetchVerano]);
+
+  // Cursos y talleres de verano: se piden al abrir el formulario.
+  const cargarCursosVerano = useCallback(async () => {
+    if (!verano?.id_grado) {
+      setVeranoCursos({ fijos: [], talleres: [] });
+      return;
+    }
+    setCargandoCursos(true);
+    setErrorCursos(null);
+    try {
+      const res = await apiFetch(`/verano/cursos/${verano.id_grado}`);
+      if (!res.ok) {
+        setErrorCursos(await mensajeDeError(res, "No se pudieron cargar los cursos de verano."));
+        return;
+      }
+      const datos = await res.json();
+      const fijosV: CursoVerano[] = datos.fijos ?? [];
+      const talleresV: CursoVerano[] = datos.talleres ?? [];
+      setVeranoCursos({ fijos: fijosV, talleres: talleresV });
+      // Si su aula no tiene cursos, se empieza en «solo talleres».
+      setModalidadVerano(fijosV.length > 0 || talleresV.length === 0 ? "CURSOS" : "TALLER");
+    } catch {
+      setErrorCursos("No se pudo conectar con el servidor.");
+    } finally {
+      setCargandoCursos(false);
+    }
+  }, [verano?.id_grado]);
+
+  const abrirModalVerano = () => {
+    setCursosSelV([]);
+    setTalleresSelV([]);
+    setModalidadVerano(veranoCursos && veranoCursos.fijos.length === 0 && veranoCursos.talleres.length > 0 ? "TALLER" : "CURSOS");
+    setModalVerano(true);
+    if (verano?.condicion !== "REQUIERE_NIVELACION" && !veranoCursos) cargarCursosVerano();
+  };
+
+  const handleSolicitar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id_usuario || enviandoRegularRef.current) return;
+    enviandoRegularRef.current = true;
+    setEnviandoRegular(true);
+    try {
+      const res = await apiFetch(`/enrollment/renovacion/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id_usuario: Number(id_usuario), comentario: comentario.trim() || null })
+      });
+      if (res.ok) {
+        toast.success(`Solicitud de inscripción al año ${info?.anio_destino ?? ""} enviada. El colegio la revisará.`);
+        setModalRegular(false);
+        setComentario("");
+      } else {
+        toast.error(await mensajeDeError(res, "No se pudo enviar la solicitud."));
+      }
+      // En los dos casos se recarga: si falló porque algo cambió (otra
+      // solicitud, cerró la inscripción) la tarjeta lo muestra.
+      fetchInfo();
+    } catch {
+      toast.error("No se pudo conectar con el servidor. No se envió nada.");
+    } finally {
+      enviandoRegularRef.current = false;
+      setEnviandoRegular(false);
+    }
+  };
+
+  const esNivelacion = verano?.condicion === "REQUIERE_NIVELACION";
+  const fijos = veranoCursos?.fijos ?? [];
+  const talleres = veranoCursos?.talleres ?? [];
+  const usaCursos = modalidadVerano !== "TALLER";
+  const usaTalleres = modalidadVerano !== "CURSOS";
+  const faltaEleccion = !esNivelacion && (
+    (usaCursos && cursosSelV.length === 0) || (usaTalleres && talleresSelV.length === 0)
+  );
+
   const handleInscribirVerano = async () => {
-    if (!id_usuario || !verano?.id_anio_escolar) return;
-    const esNivelacion = verano?.condicion === "REQUIERE_NIVELACION";
-    setVeranoSubmitting(true);
+    if (!id_usuario || !verano?.id_anio_escolar || enviandoVeranoRef.current) return;
+    if (faltaEleccion) {
+      toast.error(usaCursos && cursosSelV.length === 0 ? "Elige al menos un curso." : "Elige al menos un taller.");
+      return;
+    }
+    enviandoVeranoRef.current = true;
+    setEnviandoVerano(true);
     try {
       const res = await apiFetch(`/verano/inscribir-interno`, {
         method: "POST",
@@ -111,75 +337,27 @@ export default function MatriculaPage() {
           id_usuario: Number(id_usuario),
           id_anio_escolar: verano.id_anio_escolar,
           modalidad: esNivelacion ? "NIVELACION" : modalidadVerano,
-          cursos_ids: esNivelacion || modalidadVerano === "TALLER" ? [] : cursosSelV,
-          talleres_ids: esNivelacion || modalidadVerano === "CURSOS" ? [] : talleresSelV,
+          cursos_ids: esNivelacion || !usaCursos ? [] : cursosSelV,
+          talleres_ids: esNivelacion || !usaTalleres ? [] : talleresSelV,
         })
       });
-      const body = await res.json().catch(() => null);
       if (res.ok) {
-        toast.success("Inscripción a verano registrada. Realiza el pago para ser admitido.");
-        fetchVerano();
+        toast.success("Inscripción a verano registrada. Realiza el pago fijo de verano para ser admitido.");
+        setModalVerano(false);
       } else {
-        toast.error(body?.detail || "No se pudo registrar la inscripción");
+        toast.error(await mensajeDeError(res, "No se pudo registrar la inscripción de verano."));
       }
+      fetchVerano();
     } catch {
-      toast.error("Error de conexión");
+      toast.error("No se pudo conectar con el servidor. No se envió nada.");
     } finally {
-      setVeranoSubmitting(false);
-    }
-  };
-
-  const fetchInfo = useCallback(async () => {
-    if (!id_usuario) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiFetch(`/enrollment/renovacion/${id_usuario}`);
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.detail || "No se pudo cargar tu información de matrícula");
-      }
-      const data = await res.json();
-      setInfo(data);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [id_usuario]);
-
-  useEffect(() => {
-    if (!userLoading && id_usuario) { fetchInfo(); fetchVerano(); }
-  }, [userLoading, id_usuario, fetchInfo, fetchVerano]);
-
-  const handleSolicitar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!id_usuario) return;
-    setIsSubmitting(true);
-    try {
-      const res = await apiFetch(`/enrollment/renovacion/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id_usuario: Number(id_usuario), comentario })
-      });
-      if (res.ok) {
-        toast.success("Solicitud de renovación enviada con éxito");
-        setIsModalOpen(false);
-        setComentario("");
-        fetchInfo();
-      } else {
-        const body = await res.json().catch(() => null);
-        toast.error(body?.detail || "No se pudo enviar la solicitud");
-      }
-    } catch {
-      toast.error("Error de conexión");
-    } finally {
-      setIsSubmitting(false);
+      enviandoVeranoRef.current = false;
+      setEnviandoVerano(false);
     }
   };
 
   const getStatusBadge = (estado: string) => {
-    const badges: any = {
+    const badges: Record<string, { color: string; icon: React.ReactNode; text: string }> = {
       "PENDIENTE": { color: "bg-yellow-100 text-yellow-700", icon: <Clock size={12} />, text: "Pendiente" },
       "APROBADA": { color: "bg-green-100 text-green-700", icon: <CheckCircle size={12} />, text: "Aprobada" },
       "RECHAZADA": { color: "bg-red-100 text-red-700", icon: <XCircle size={12} />, text: "Rechazada" },
@@ -192,7 +370,7 @@ export default function MatriculaPage() {
     );
   };
 
-  if (userLoading || loading) {
+  if (userLoading) {
     return (
       <div className="flex h-[60vh] flex-col items-center justify-center gap-4">
         <Loader2 className="animate-spin text-[#701C32]" size={48} />
@@ -201,14 +379,240 @@ export default function MatriculaPage() {
     );
   }
 
-  if (error || !info) {
+  const solicitudEnCurso = info?.anio_destino
+    ? info.solicitudes.find(s => s.anio_destino === info.anio_destino && ["PENDIENTE", "APROBADA"].includes(s.estado))
+    : undefined;
+
+  // ---------------------------------------------------------------------
+  // Tarjeta: año regular
+  // ---------------------------------------------------------------------
+  const tarjetaRegular = () => {
+    if (cargandoInfo && !info) {
+      return <div className="flex-1 flex items-center justify-center py-10"><Loader2 className="animate-spin text-[#701C32]" size={32} /></div>;
+    }
+    if (errorInfo || !info) {
+      return <ErrorConReintento mensaje={errorInfo || "No se encontró tu información de matrícula."} onReintentar={fetchInfo} />;
+    }
+    if (info.requiere_reincorporacion) {
+      return (
+        <Centrado icono={<School size={40} className="text-[#093E7A]" />} titulo="Reincorporación requerida">
+          <p className="text-xs text-gray-600 leading-relaxed mb-4">
+            {info.motivo_reincorporacion || "Tu situación requiere validación presencial por la Administración."}
+          </p>
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 font-medium text-left">
+            <p className="font-bold mb-1 flex items-center gap-1.5">
+              <AlertCircle size={14} className="text-blue-700" /> Pasos para reincorporarte:
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5 text-blue-800 text-[11px]">
+              <li>Presenta tu Certificado Oficial de Estudios o Libreta del último año cursado.</li>
+              <li>La Dirección / Secretaría validará tu grado y formalizará tu matrícula en el sistema.</li>
+            </ul>
+          </div>
+        </Centrado>
+      );
+    }
+    if (info.egresa) {
+      return (
+        <Centrado icono={<GraduationCap size={40} className="text-[#701C32]" />} titulo="¡Estás por culminar el colegio!">
+          Te encuentras en el último grado, por lo que no aplica la renovación de matrícula. ¡Éxitos en tu siguiente etapa!
+        </Centrado>
+      );
+    }
+    if (!info.anio_destino) {
+      return (
+        <Centrado icono={<CalendarClock size={40} className="text-gray-300" />} titulo="Aún no hay próximo año">
+          El colegio todavía no ha creado el próximo año académico regular. Vuelve a revisar más adelante.
+        </Centrado>
+      );
+    }
+    if (info.ya_matriculado_destino) {
+      return (
+        <Centrado icono={<CheckCircle size={40} className="text-green-500" />} titulo="Ya estás matriculado">
+          Tu matrícula para el año {info.anio_destino} ya se encuentra registrada.
+        </Centrado>
+      );
+    }
+    if (solicitudEnCurso) {
+      return (
+        <Centrado icono={<Clock size={40} className="text-amber-500" />} titulo="Solicitud enviada">
+          Tu solicitud para el año {info.anio_destino}
+          {solicitudEnCurso.grado_destino ? ` (${solicitudEnCurso.grado_destino})` : ""} está{" "}
+          {solicitudEnCurso.estado === "APROBADA" ? "aprobada" : "en revisión por el colegio"}.
+          <div className="mt-3 flex justify-center">{getStatusBadge(solicitudEnCurso.estado)}</div>
+        </Centrado>
+      );
+    }
+
+    const motivoBloqueo = info.puede_solicitar ? null
+      : !info.al_dia ? "Regulariza tu deuda para inscribirte"
+        : info.inscripcion_estado === "PROXIMAMENTE" ? "Inscripciones aún no abiertas"
+          : info.inscripcion_estado === "CERRADA" ? "Inscripciones cerradas"
+            : info.inscripcion_estado === "NO_CONFIGURADO" ? "Inscripciones no habilitadas"
+              : "Inscripción no disponible";
+
     return (
-      <div className="p-8 text-center flex flex-col items-center justify-center h-[60vh]">
-        <AlertCircle className="text-red-500 mb-4" size={48} />
-        <p className="text-gray-600">{error || "No se encontró información de matrícula"}</p>
-      </div>
+      <>
+        <div className="flex items-center justify-center gap-4 bg-[#FFF1E3] border border-[#F8EBDD] rounded-2xl p-4 mb-4">
+          <div className="text-center min-w-0">
+            <p className="text-[9px] uppercase font-bold text-gray-400">Actual</p>
+            <p className="font-black text-[#701C32] truncate">{info.matricula_actual?.grado || "—"}</p>
+            <p className="text-[10px] text-gray-400">{info.matricula_actual?.anio}</p>
+          </div>
+          <ArrowRight className="text-[#701C32] shrink-0" size={22} />
+          <div className="text-center min-w-0">
+            <p className="text-[9px] uppercase font-bold text-gray-400">Siguiente</p>
+            <p className="font-black text-[#701C32] truncate">{info.grado_destino || "—"}</p>
+            <p className="text-[10px] text-gray-400">{info.anio_destino}</p>
+          </div>
+        </div>
+
+        <div className="space-y-3 mb-4">
+          {info.repite && (
+            <Aviso tono="rojo" icono={<AlertCircle size={16} className="text-red-500" />}>
+              <span className="font-bold">Repetirás el año académico</span> por desaprobar 4 o más cursos.
+              Tu matrícula quedará en el mismo grado.
+            </Aviso>
+          )}
+
+          <VentanaInscripcion estado={info.inscripcion_estado} inicio={info.inscripcion_inicio} fin={info.inscripcion_fin} />
+
+          {!info.al_dia && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-4">
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-red-800 leading-relaxed">
+                    <span className="font-bold">Tienes pagos vencidos.</span> Para inscribirte al año regular
+                    primero debes regularizarlos.
+                  </p>
+                  <div className="mt-3 bg-white/70 rounded-lg border border-red-100 divide-y divide-red-50">
+                    {info.pagos_vencidos.slice(0, 4).map((p) => (
+                      <div key={p.id_pago} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <span className="text-[11px] font-bold text-gray-700 truncate">{p.concepto}</span>
+                        <span className="text-[11px] font-black text-red-600 shrink-0">{soles(p.monto)}</span>
+                      </div>
+                    ))}
+                    {info.pagos_vencidos.length > 4 && (
+                      <p className="px-3 py-2 text-[11px] text-gray-400 font-medium">
+                        y {info.pagos_vencidos.length - 4} cargo(s) más...
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-red-200">
+                    <span className="text-[10px] font-black text-red-700 uppercase tracking-widest">Total vencido</span>
+                    <span className="text-lg font-black text-red-600">{soles(info.deuda_vencida)}</span>
+                  </div>
+                  <Link
+                    href="/campus/campus-estudiante/inicio-campus/tramites"
+                    className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-[#093E7A] hover:bg-[#073365] text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider transition-colors"
+                  >
+                    <Wallet size={14} /> Ir a mi estado de cuenta
+                  </Link>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setModalRegular(true)}
+          disabled={!info.puede_solicitar}
+          className="mt-auto w-full bg-[#701C32] hover:bg-[#5a1628] disabled:opacity-40 disabled:cursor-not-allowed text-white py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-red-900/10"
+        >
+          {info.puede_solicitar ? <Send size={16} /> : <Lock size={16} />}
+          {info.puede_solicitar ? `Inscribirme al año regular ${info.anio_destino}` : motivoBloqueo}
+        </button>
+      </>
     );
-  }
+  };
+
+  // ---------------------------------------------------------------------
+  // Tarjeta: verano
+  // ---------------------------------------------------------------------
+  const tarjetaVerano = () => {
+    if (cargandoVerano && !verano) {
+      return <div className="flex-1 flex items-center justify-center py-10"><Loader2 className="animate-spin text-[#093E7A]" size={32} /></div>;
+    }
+    if (errorVerano || !verano) {
+      return <ErrorConReintento mensaje={errorVerano || "No se pudo cargar la inscripción de verano."} onReintentar={fetchVerano} />;
+    }
+    if (!verano.disponible) {
+      return (
+        <Centrado icono={<Sun size={40} className="text-gray-300" />} titulo="Sin verano programado">
+          El colegio aún no ha programado el próximo año de verano.
+        </Centrado>
+      );
+    }
+    if (verano.ya_inscrito) {
+      const admitido = verano.estado_solicitud === "ADMITIDO";
+      return (
+        <Centrado icono={<CheckCircle size={40} className="text-green-500" />} titulo={`Ya estás inscrito al verano ${verano.id_anio_escolar}`}>
+          {admitido ? "Tu admisión está confirmada." : "Realiza el pago fijo de verano para completar tu admisión."}
+          <div className="mt-3 flex justify-center">
+            <span className={`px-3 py-1 rounded-full text-xs font-bold ${admitido ? "bg-green-100 text-green-700" : "bg-yellow-100 text-yellow-700"}`}>
+              {admitido ? "Admitido" : "Pendiente de pago"}
+            </span>
+          </div>
+          {!admitido && (
+            <Link href="/campus/campus-estudiante/inicio-campus/tramites"
+                  className="mt-3 inline-flex items-center gap-2 text-xs font-bold text-[#093E7A] hover:underline">
+              <Wallet size={14} /> Ir a mi estado de cuenta
+            </Link>
+          )}
+        </Centrado>
+      );
+    }
+    if (verano.condicion === "REPITE") {
+      return (
+        <Centrado icono={<AlertCircle size={40} className="text-red-400" />} titulo="No aplica verano">
+          {verano.mensaje || "Repetirás el año académico, no aplica inscripción a verano."}
+        </Centrado>
+      );
+    }
+
+    return (
+      <>
+        <div className="space-y-3 mb-4">
+          {verano.grupo_label && (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#093E7A]/10 text-[#093E7A] text-xs font-bold">
+              <School size={14} /> Aula de verano: {verano.grupo_label}
+            </div>
+          )}
+          <VentanaInscripcion
+            estado={verano.abierto ? "ABIERTA" : verano.inicio_inscripcion ? "PROXIMAMENTE" : "NO_CONFIGURADO"}
+            inicio={verano.inicio_inscripcion}
+            fin={verano.fin_inscripcion}
+          />
+          {esNivelacion && (
+            <div className="bg-[#FFF1E3] border border-[#F8EBDD] rounded-xl p-3">
+              <p className="text-xs font-bold text-[#701C32] mb-1">Requiere nivelación</p>
+              <p className="text-[11px] text-gray-600 mb-2">Llevarás en el verano los cursos que tienes desaprobados:</p>
+              <div className="flex flex-wrap gap-1">
+                {(verano.cursos_nivelacion || []).map((c) => (
+                  <span key={c.id_curso} className="px-2 py-0.5 bg-white border border-[#F8EBDD] text-[#701C32] rounded text-[11px] font-bold">{c.nombre}</span>
+                ))}
+              </div>
+            </div>
+          )}
+          <Aviso tono="azul" icono={<Wallet size={16} className="text-[#093E7A]" />}>
+            Al inscribirte se genera un <strong>pago fijo de verano</strong>; al pagarlo quedas admitido.
+            No necesitas estar al día para inscribirte.
+          </Aviso>
+        </div>
+
+        <button
+          type="button"
+          onClick={abrirModalVerano}
+          disabled={!verano.abierto}
+          className="mt-auto w-full bg-[#093E7A] hover:bg-[#073365] disabled:opacity-40 disabled:cursor-not-allowed text-white py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-900/10"
+        >
+          {verano.abierto ? <Sun size={16} /> : <Lock size={16} />}
+          {verano.abierto ? `Inscribirme al verano ${verano.id_anio_escolar}` : "Inscripciones aún no abiertas"}
+        </button>
+      </>
+    );
+  };
 
   return (
     <div className="max-w-5xl mx-auto space-y-8">
@@ -218,448 +622,276 @@ export default function MatriculaPage() {
           <School size={30} /> Matrícula
         </h1>
         <p className="text-gray-500 text-sm">
-          Consulta tu matrícula actual y solicita la renovación para el próximo año académico.
+          Consulta tu matrícula actual e inscríbete al próximo año regular, al verano, o a los dos.
         </p>
       </div>
 
-      {/* MATRÍCULA ACTUAL + RENOVACIÓN */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-        {/* Tarjeta: matrícula actual */}
-        <div className="bg-[#701C32] rounded-3xl p-7 text-white shadow-lg relative overflow-hidden">
+      {/* MATRÍCULA ACTUAL */}
+      {info && (
+        <div className="bg-[#701C32] rounded-3xl p-6 sm:p-7 text-white shadow-lg relative overflow-hidden">
           <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-white/5 pointer-events-none"></div>
-          <p className="text-[10px] font-black uppercase tracking-widest text-white/70 mb-4 flex items-center gap-2">
-            <BadgeCheck size={14} /> Matrícula actual
-          </p>
-
-          {info.matricula_actual ? (
-            <>
-              <h2 className="text-2xl font-black mb-1">
-                {info.alumno.nombres} {info.alumno.apellidos}
-              </h2>
-              <p className="text-white/70 text-xs mb-6">DNI: {info.alumno.dni || "—"}</p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="bg-white/10 rounded-xl p-3 backdrop-blur-sm">
-                  <p className="text-[9px] uppercase font-bold text-white/60">Año escolar</p>
-                  <p className="font-black text-lg">{info.matricula_actual.anio}</p>
-                </div>
-                <div className="bg-white/10 rounded-xl p-3 backdrop-blur-sm">
-                  <p className="text-[9px] uppercase font-bold text-white/60">Estado</p>
-                  <p className="font-black text-lg capitalize">{info.matricula_actual.estado.toLowerCase()}</p>
-                </div>
-                <div className="bg-white/10 rounded-xl p-3 backdrop-blur-sm">
-                  <p className="text-[9px] uppercase font-bold text-white/60">Grado</p>
-                  <p className="font-black text-lg">{info.matricula_actual.grado || "—"}</p>
-                </div>
-                <div className="bg-white/10 rounded-xl p-3 backdrop-blur-sm">
-                  <p className="text-[9px] uppercase font-bold text-white/60">Sección</p>
-                  <p className="font-black text-lg">{info.matricula_actual.seccion || "Por asignar"}</p>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="py-8 text-center">
-              <AlertCircle size={32} className="mx-auto mb-3 text-white/60" />
-              <p className="text-sm text-white/80">No tienes una matrícula registrada en el año escolar activo.</p>
-            </div>
-          )}
-        </div>
-
-        {/* Tarjeta: renovación */}
-        <div className="bg-white rounded-3xl p-7 border border-gray-100 shadow-sm flex flex-col">
-          <p className="text-[10px] font-black uppercase tracking-widest text-[#701C32] mb-4 flex items-center gap-2">
-            <CalendarCheck size={14} /> Renovación {info.anio_destino}
-          </p>
-
-          {info.requiere_reincorporacion ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
-              <School size={40} className="text-[#093E7A] mb-3" />
-              <h3 className="font-black text-gray-800 mb-1">Reincorporación Requerida</h3>
-              <p className="text-xs text-gray-600 leading-relaxed max-w-md mb-4">
-                {info.motivo_reincorporacion || "Tu situación académica o periodo de inactividad requiere validación presencial por Administración."}
+          <div className="flex flex-col md:flex-row md:items-center gap-5">
+            <div className="md:w-1/3 min-w-0">
+              <p className="text-[10px] font-black uppercase tracking-widest text-white/70 mb-2 flex items-center gap-2">
+                <BadgeCheck size={14} /> Matrícula actual
               </p>
-              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 font-medium text-left w-full">
-                <p className="font-bold mb-1 flex items-center gap-1.5">
-                  <AlertCircle size={14} className="text-blue-700" />
-                  Pasos para reincorporarte:
-                </p>
-                <ul className="list-disc pl-4 space-y-0.5 text-blue-800 text-[11px]">
-                  <li>Presenta tu Certificado Oficial de Estudios o Libreta del último año cursado.</li>
-                  <li>La Dirección / Secretaría validará tu grado y formalizará tu matrícula en el sistema.</li>
-                </ul>
-              </div>
+              <h2 className="text-xl sm:text-2xl font-black leading-tight">{info.alumno.nombres} {info.alumno.apellidos}</h2>
+              <p className="text-white/70 text-xs mt-1">DNI: {info.alumno.dni || "—"}</p>
             </div>
-          ) : info.egresa ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
-              <GraduationCap size={40} className="text-[#701C32] mb-3" />
-              <h3 className="font-black text-gray-800 mb-1">¡Estás por culminar el colegio!</h3>
-              <p className="text-sm text-gray-500">
-                Te encuentras en el último grado, por lo que no aplica la renovación de matrícula. ¡Éxitos en tu siguiente etapa!
-              </p>
-            </div>
-          ) : info.ya_matriculado_destino ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
-              <CheckCircle size={40} className="text-green-500 mb-3" />
-              <h3 className="font-black text-gray-800 mb-1">Ya estás matriculado</h3>
-              <p className="text-sm text-gray-500">
-                Tu matrícula para el año {info.anio_destino} ya se encuentra registrada.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Progresión de grado */}
-              <div className="flex items-center justify-center gap-4 bg-[#FFF1E3] border border-[#F8EBDD] rounded-2xl p-5 mb-5">
-                <div className="text-center">
-                  <p className="text-[9px] uppercase font-bold text-gray-400">Actual</p>
-                  <p className="font-black text-[#701C32]">{info.matricula_actual?.grado || "—"}</p>
-                  <p className="text-[10px] text-gray-400">{info.matricula_actual?.anio}</p>
-                </div>
-                <ArrowRight className="text-[#701C32]" size={22} />
-                <div className="text-center">
-                  <p className="text-[9px] uppercase font-bold text-gray-400">Siguiente</p>
-                  <p className="font-black text-[#701C32]">{info.grado_destino || "—"}</p>
-                  <p className="text-[10px] text-gray-400">{info.anio_destino}</p>
-                </div>
-              </div>
-
-              {/* AVISO ACADÉMICO: REPITE */}
-              {info.repite && (
-                <div className="bg-red-50 border border-red-100 rounded-xl p-3 mb-4 flex items-start gap-2">
-                  <AlertCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs text-red-700 leading-relaxed">
-                    <span className="font-bold">Repetirás el año académico</span> por desaprobar 4 o más cursos.
-                    Al renovar, tu matrícula quedará en el mismo grado.
-                  </p>
-                </div>
-              )}
-
-              {/* ESTADO DE LA VENTANA DE INSCRIPCIÓN */}
-              {info.inscripcion_estado === "ABIERTA" ? (
-                <div className="bg-green-50 border border-green-100 rounded-xl p-3 mb-4 flex items-start gap-2">
-                  <CalendarCheck size={16} className="text-green-600 shrink-0 mt-0.5" />
-                  <p className="text-xs text-green-800 leading-relaxed">
-                    <span className="font-bold">Inscripciones abiertas.</span> Puedes solicitar tu renovación
-                    {info.inscripcion_fin ? ` hasta el ${formatearFecha(info.inscripcion_fin)}.` : "."}
-                  </p>
-                </div>
-              ) : info.inscripcion_estado === "PROXIMAMENTE" ? (
-                <div className="bg-amber-50 border border-amber-100 rounded-xl p-3 mb-4 flex items-start gap-2">
-                  <CalendarClock size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-800 leading-relaxed">
-                    <span className="font-bold">Inscripciones próximamente.</span> El periodo de renovación
-                    {info.inscripcion_inicio ? ` abre el ${formatearFecha(info.inscripcion_inicio)}.` : " aún no ha sido habilitado."}
-                  </p>
-                </div>
-              ) : info.inscripcion_estado === "CERRADA" ? (
-                <div className="bg-red-50 border border-red-100 rounded-xl p-3 mb-4 flex items-start gap-2">
-                  <Lock size={16} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs text-red-700 leading-relaxed">
-                    <span className="font-bold">Inscripciones cerradas.</span> El periodo de renovación
-                    {info.inscripcion_fin ? ` finalizó el ${formatearFecha(info.inscripcion_fin)}.` : " ya terminó."} Acércate a secretaría.
-                  </p>
-                </div>
-              ) : (
-                <div className="bg-gray-50 border border-gray-100 rounded-xl p-3 mb-4 flex items-start gap-2">
-                  <Clock size={16} className="text-gray-400 shrink-0 mt-0.5" />
-                  <p className="text-xs text-gray-500 leading-relaxed">
-                    Las inscripciones para el año {info.anio_destino} aún no han sido habilitadas por el colegio.
-                    Te avisaremos cuando puedas renovar tu matrícula.
-                  </p>
-                </div>
-              )}
-
-              {/* DEUDA VENCIDA: bloquea la renovación */}
-              {!info.al_dia && (
-                <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-4">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs text-red-800 leading-relaxed">
-                        <span className="font-bold">Tienes pagos pendientes.</span> Para renovar tu
-                        matrícula primero debes regularizar tu deuda vencida.
-                      </p>
-
-                      <div className="mt-3 bg-white/70 rounded-lg border border-red-100 divide-y divide-red-50">
-                        {info.pagos_vencidos.slice(0, 4).map((p) => (
-                          <div key={p.id_pago} className="flex items-center justify-between gap-3 px-3 py-2">
-                            <span className="text-[11px] font-bold text-gray-700 truncate">
-                              {p.concepto}
-                            </span>
-                            <span className="text-[11px] font-black text-red-600 shrink-0">
-                              {soles(p.monto)}
-                            </span>
-                          </div>
-                        ))}
-                        {info.pagos_vencidos.length > 4 && (
-                          <p className="px-3 py-2 text-[11px] text-gray-400 font-medium">
-                            y {info.pagos_vencidos.length - 4} cargo(s) más...
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between mt-3 pt-3 border-t border-red-200">
-                        <span className="text-[10px] font-black text-red-700 uppercase tracking-widest">
-                          Total vencido
-                        </span>
-                        <span className="text-lg font-black text-red-600">
-                          {soles(info.deuda_vencida)}
-                        </span>
-                      </div>
-
-                      <Link
-                        href="/campus/campus-estudiante/inicio-campus/tramites"
-                        className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-[#093E7A] hover:bg-[#073365] text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider transition-colors"
-                      >
-                        <Wallet size={14} /> Ir a mi estado de cuenta
-                      </Link>
-                    </div>
+            {info.matricula_actual ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1">
+                {[
+                  ["Año escolar", info.matricula_actual.anio],
+                  ["Estado", info.matricula_actual.estado.toLowerCase()],
+                  ["Grado", info.matricula_actual.grado || "—"],
+                  ["Sección", info.matricula_actual.seccion || "Por asignar"],
+                ].map(([etiqueta, valor]) => (
+                  <div key={etiqueta} className="bg-white/10 rounded-xl p-3 backdrop-blur-sm min-w-0">
+                    <p className="text-[9px] uppercase font-bold text-white/60">{etiqueta}</p>
+                    <p className="font-black text-base sm:text-lg capitalize truncate">{valor}</p>
                   </div>
-                </div>
-              )}
+                ))}
+              </div>
+            ) : (
+              <p className="flex-1 text-sm text-white/80 flex items-center gap-2">
+                <AlertCircle size={18} className="text-white/60 shrink-0" /> No tienes una matrícula regular registrada.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
-              <button
-                onClick={() => setIsModalOpen(true)}
-                disabled={!info.puede_solicitar}
-                className="mt-auto w-full bg-[#701C32] hover:bg-[#5a1628] disabled:opacity-40 disabled:cursor-not-allowed text-white py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-red-900/10"
-              >
-                {info.puede_solicitar ? <Send size={16} /> : <Lock size={16} />}
-                {info.puede_solicitar
-                  ? "Solicitar renovación de matrícula"
-                  : info.solicitudes.some(s => s.anio_destino === info.anio_destino && ["PENDIENTE", "APROBADA"].includes(s.estado))
-                    ? "Ya tienes una solicitud en curso"
-                    : !info.al_dia
-                      ? "Regulariza tu deuda para renovar"
-                      : info.inscripcion_estado === "PROXIMAMENTE"
-                        ? "Inscripciones aún no abiertas"
-                        : info.inscripcion_estado === "CERRADA"
-                          ? "Inscripciones cerradas"
-                          : "Renovación no disponible"}
-              </button>
-            </>
-          )}
+      {/* INSCRIPCIONES PARA EL PRÓXIMO AÑO */}
+      <div className="space-y-3">
+        <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">
+          <CalendarCheck className="text-[#701C32]" size={20} /> Inscripción para el próximo año
+        </h2>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="bg-white rounded-3xl border border-gray-100 shadow-sm flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 bg-[#FFF1E3]/60">
+              <p className="text-[10px] font-black uppercase tracking-widest text-[#701C32] flex items-center gap-2">
+                <GraduationCap size={14} /> Año regular {info?.anio_destino ?? ""}
+              </p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Envías una solicitud y el colegio la aprueba.</p>
+            </div>
+            <div className="p-6 flex-1 flex flex-col">{tarjetaRegular()}</div>
+          </section>
+
+          <section className="bg-white rounded-3xl border border-gray-100 shadow-sm flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 bg-[#093E7A]/5">
+              <p className="text-[10px] font-black uppercase tracking-widest text-[#093E7A] flex items-center gap-2">
+                <Sun size={14} /> Verano {verano?.id_anio_escolar ?? ""}
+              </p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Inscripción directa; quedas admitido al pagar.</p>
+            </div>
+            <div className="p-6 flex-1 flex flex-col">{tarjetaVerano()}</div>
+          </section>
         </div>
       </div>
 
-      {/* INSCRIPCIÓN A VERANO */}
-      {verano?.disponible && (
-        <div className="bg-white rounded-3xl p-7 border border-orange-100 shadow-sm">
-          <p className="text-[10px] font-black uppercase tracking-widest text-orange-600 mb-4 flex items-center gap-2">
-            <CalendarClock size={14} /> Inscripción a Verano
-          </p>
-          {verano.grupo_label && (
-            <div className="mb-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-orange-100 text-orange-700 text-xs font-bold">
-              <School size={14} /> Aula de verano: {verano.grupo_label}
-            </div>
-          )}
+      {/* HISTORIAL DE SOLICITUDES */}
+      {info && (
+        <div className="space-y-4">
+          <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">
+            <FileText className="text-[#701C32]" size={20} /> Mis solicitudes de renovación
+          </h2>
 
-          {/* Fecha de inicio siempre visible */}
-          {!verano.abierto ? (
-            <div className="bg-amber-50 border border-amber-100 rounded-xl p-3 mb-2 flex items-start gap-2">
-              <CalendarClock size={16} className="text-amber-600 shrink-0 mt-0.5" />
-              <p className="text-xs text-amber-800 leading-relaxed">
-                Las inscripciones a verano
-                {verano.inicio_inscripcion ? ` inician el ${formatearFecha(verano.inicio_inscripcion)}.` : " aún no están habilitadas."}
-              </p>
+          {info.solicitudes.length === 0 ? (
+            <div className="bg-white rounded-2xl p-10 text-center border-2 border-dashed border-gray-200">
+              <FileText size={36} className="mx-auto text-gray-300 mb-3" />
+              <p className="text-sm font-medium text-gray-500">Aún no has realizado ninguna solicitud de renovación.</p>
             </div>
-          ) : verano.ya_inscrito ? (
-            <div className="bg-green-50 border border-green-100 rounded-xl p-4 flex items-start gap-2">
-              <CheckCircle size={18} className="text-green-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-bold text-green-800">Ya estás inscrito al verano</p>
-                <p className="text-xs text-green-700 mt-0.5">
-                  Estado: {verano.estado_solicitud === "ADMITIDO" ? "Admitido" : "Pendiente de pago"}.
-                  {verano.estado_solicitud !== "ADMITIDO" && " Realiza el pago fijo de verano para completar tu admisión."}
-                </p>
-              </div>
-            </div>
-          ) : verano.condicion === "REPITE" ? (
-            <p className="text-sm text-red-600">{verano.mensaje}</p>
           ) : (
-            <>
-              {verano.condicion === "REQUIERE_NIVELACION" ? (
-                <div className="bg-[#FFF1E3] border border-[#F8EBDD] rounded-xl p-4 mb-4">
-                  <p className="text-sm font-bold text-[#701C32] mb-1">Requiere nivelación</p>
-                  <p className="text-xs text-gray-600 mb-2">
-                    Debes nivelar los siguientes cursos desaprobados en el verano:
-                  </p>
-                  <div className="flex flex-wrap gap-1">
-                    {(verano.cursos_nivelacion || []).map((c: any) => (
-                      <span key={c.id_curso} className="px-2 py-0.5 bg-white border border-[#F8EBDD] text-[#701C32] rounded text-xs font-bold">{c.nombre}</span>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4 mb-4">
-                  <div>
-                    <label className="block text-xs font-bold text-gray-500 uppercase mb-2">Modalidad</label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {[
-                        { v: "CURSOS", t: "Solo cursos fijos" },
-                        { v: "TALLER", t: "Solo taller(es)" },
-                        { v: "CURSOS_Y_TALLER", t: "Cursos + taller(es)" },
-                      ].map(opt => (
-                        <button
-                          type="button"
-                          key={opt.v}
-                          onClick={() => setModalidadVerano(opt.v as any)}
-                          className={`px-3 py-2 rounded-lg border font-bold text-xs transition-all ${
-                            modalidadVerano === opt.v ? "bg-[#701C32] text-white border-[#701C32]" : "bg-white text-slate-600 border-slate-200"
-                          }`}
-                        >{opt.t}</button>
-                      ))}
+            <div className="grid gap-4">
+              {info.solicitudes.map((sol) => (
+                <div key={sol.id_solicitud_matricula} className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="size-12 rounded-xl bg-[#FFF1E3] border border-[#F8EBDD] flex items-center justify-center text-[#701C32] shrink-0">
+                        <CalendarCheck size={22} />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-gray-800">
+                          Renovación {sol.anio_destino} {sol.grado_destino ? `· ${sol.grado_destino}` : ""}
+                        </h4>
+                        <p className="text-gray-400 text-xs">
+                          Solicitada el {new Date(sol.fecha_solicitud).toLocaleDateString("es-PE", { day: "numeric", month: "long", year: "numeric" })}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-bold text-gray-400 uppercase mb-1">Estado</p>
+                      {getStatusBadge(sol.estado)}
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {modalidadVerano !== "TALLER" && (
-                      <div>
-                        <p className="text-xs font-bold text-gray-500 uppercase mb-2">Cursos fijos</p>
-                        {veranoCursos.fijos.length === 0 ? <p className="text-xs text-gray-400 italic">Sin cursos fijos.</p> :
-                          veranoCursos.fijos.map((c: any) => (
-                            <label key={c.id_curso} className="flex items-center gap-2 cursor-pointer mb-1">
-                              <input type="checkbox" className="w-4 h-4 accent-[#701C32]" checked={cursosSelV.includes(c.id_curso)} onChange={() => setCursosSelV(prev => toggle(prev, c.id_curso))} />
-                              <span className="text-sm text-gray-600">{c.nombre}</span>
-                            </label>
-                          ))}
-                      </div>
-                    )}
-                    {modalidadVerano !== "CURSOS" && (
-                      <div>
-                        <p className="text-xs font-bold text-gray-500 uppercase mb-2">Talleres</p>
-                        {veranoCursos.talleres.length === 0 ? <p className="text-xs text-gray-400 italic">Sin talleres.</p> :
-                          veranoCursos.talleres.map((c: any) => (
-                            <label key={c.id_curso} className="flex items-center gap-2 cursor-pointer mb-1">
-                              <input type="checkbox" className="w-4 h-4 accent-[#701C32]" checked={talleresSelV.includes(c.id_curso)} onChange={() => setTalleresSelV(prev => toggle(prev, c.id_curso))} />
-                              <span className="text-sm text-gray-600">{c.nombre}</span>
-                            </label>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
 
-              <p className="text-xs text-gray-500 mb-4 bg-orange-50 border border-orange-100 rounded-lg p-3">
-                Al inscribirte se generará un <strong>pago fijo de verano</strong> que deberás cancelar por completo para ser admitido.
-              </p>
-              <button
-                onClick={handleInscribirVerano}
-                disabled={veranoSubmitting}
-                className="w-full bg-[#701C32] hover:bg-[#5a1628] disabled:opacity-50 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2"
-              >
-                {veranoSubmitting ? <Loader2 className="animate-spin" size={18} /> : <Send size={16} />}
-                Inscribirme al verano
-              </button>
-            </>
+                  {sol.comentario && (
+                    <p className="mt-3 text-xs text-gray-500 italic">Tu comentario: &quot;{sol.comentario}&quot;</p>
+                  )}
+                  {sol.respuesta_admin && (
+                    <div className="mt-3 p-3 bg-gray-50 border-l-4 border-[#701C32] rounded-r-lg">
+                      <p className="text-[10px] font-black text-[#701C32] uppercase mb-1">Respuesta del Colegio:</p>
+                      <p className="text-sm text-gray-700 leading-relaxed italic">&quot;{sol.respuesta_admin}&quot;</p>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}
 
-      {/* HISTORIAL DE SOLICITUDES */}
-      <div className="space-y-4">
-        <h2 className="text-lg font-black text-gray-800 flex items-center gap-2">
-          <FileText className="text-[#701C32]" size={20} /> Mis solicitudes de renovación
-        </h2>
-
-        {info.solicitudes.length === 0 ? (
-          <div className="bg-white rounded-2xl p-10 text-center border-2 border-dashed border-gray-200">
-            <FileText size={36} className="mx-auto text-gray-300 mb-3" />
-            <p className="text-sm font-medium text-gray-500">Aún no has realizado ninguna solicitud de renovación.</p>
-          </div>
-        ) : (
-          <div className="grid gap-4">
-            {info.solicitudes.map((sol) => (
-              <div key={sol.id_solicitud_matricula} className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-center gap-4">
-                    <div className="size-12 rounded-xl bg-[#FFF1E3] border border-[#F8EBDD] flex items-center justify-center text-[#701C32] shrink-0">
-                      <CalendarCheck size={22} />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-gray-800">
-                        Renovación {sol.anio_destino} {sol.grado_destino ? `· ${sol.grado_destino}` : ""}
-                      </h4>
-                      <p className="text-gray-400 text-xs">
-                        Solicitada el {new Date(sol.fecha_solicitud).toLocaleDateString("es-PE", { day: "numeric", month: "long", year: "numeric" })}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] font-bold text-gray-400 uppercase mb-1">Estado</p>
-                    {getStatusBadge(sol.estado)}
-                  </div>
-                </div>
-
-                {sol.comentario && (
-                  <p className="mt-3 text-xs text-gray-500 italic">Tu comentario: "{sol.comentario}"</p>
-                )}
-                {sol.respuesta_admin && (
-                  <div className="mt-3 p-3 bg-gray-50 border-l-4 border-[#701C32] rounded-r-lg">
-                    <p className="text-[10px] font-black text-[#701C32] uppercase mb-1">Respuesta del Colegio:</p>
-                    <p className="text-sm text-gray-700 leading-relaxed italic">"{sol.respuesta_admin}"</p>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* MODAL: SOLICITAR RENOVACIÓN */}
-      {isModalOpen && (
+      {/* MODAL: AÑO REGULAR */}
+      {modalRegular && info && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl animate-in fade-in zoom-in duration-200">
             <div className="bg-[#701C32] p-4 flex justify-between items-center text-white">
               <h3 className="font-bold flex items-center gap-2">
-                <CalendarCheck size={18} /> Renovación de Matrícula {info.anio_destino}
+                <GraduationCap size={18} /> Inscripción al año regular {info.anio_destino}
               </h3>
-              <button onClick={() => setIsModalOpen(false)} className="hover:rotate-90 transition-transform">
+              <button type="button" onClick={() => setModalRegular(false)} disabled={enviandoRegular}
+                      aria-label="Cerrar" className="hover:rotate-90 transition-transform disabled:opacity-50">
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={handleSolicitar} className="p-6 space-y-5">
-              <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl">
-                <div className="flex items-start gap-3">
-                  <AlertCircle className="text-blue-600 shrink-0" size={18} />
-                  <div>
-                    <p className="text-xs font-bold text-blue-900 uppercase">Resumen de la solicitud</p>
-                    <p className="text-sm text-blue-800 mt-1">
-                      Solicitarás tu vacante para <span className="font-bold">{info.grado_destino}</span> en el
-                      año <span className="font-bold">{info.anio_destino}</span>. La administración revisará tu
-                      solicitud y te confirmará los pasos de pago y matrícula.
-                    </p>
-                  </div>
-                </div>
-              </div>
+              <Aviso tono="azul" icono={<AlertCircle size={18} className="text-blue-600" />}>
+                <p className="font-bold uppercase mb-1">Resumen de la solicitud</p>
+                <p className="text-sm">
+                  Solicitarás tu vacante para <span className="font-bold">{info.grado_destino}</span> en el
+                  año <span className="font-bold">{info.anio_destino}</span>. Cuando el colegio la apruebe se
+                  registrará tu matrícula y su cobro de matrícula.
+                </p>
+              </Aviso>
 
               <div>
-                <label className="block text-xs font-bold text-gray-500 uppercase mb-1">Comentario (Opcional)</label>
+                <label htmlFor="comentario-renovacion" className="block text-xs font-bold text-gray-500 uppercase mb-1">Comentario (opcional)</label>
                 <textarea
+                  id="comentario-renovacion"
                   className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#701C32]/20 min-h-[100px]"
                   placeholder="Escribe alguna observación para la administración (opcional)..."
                   value={comentario}
+                  maxLength={500}
                   onChange={(e) => setComentario(e.target.value)}
                 />
               </div>
 
               <div className="flex gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="flex-1 py-3 text-gray-500 font-bold text-sm hover:bg-gray-100 rounded-xl transition-colors"
-                >
+                <button type="button" onClick={() => setModalRegular(false)} disabled={enviandoRegular}
+                        className="flex-1 py-3 text-gray-500 font-bold text-sm hover:bg-gray-100 rounded-xl transition-colors disabled:opacity-50">
                   Cancelar
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="flex-1 py-3 bg-[#701C32] text-white font-bold text-sm rounded-xl hover:bg-[#5a1628] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-                >
-                  {isSubmitting ? <Loader2 className="animate-spin" size={18} /> : "Enviar Solicitud"}
+                <button type="submit" disabled={enviandoRegular}
+                        className="flex-1 py-3 bg-[#701C32] text-white font-bold text-sm rounded-xl hover:bg-[#5a1628] transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
+                  {enviandoRegular ? <Loader2 className="animate-spin" size={18} /> : "Enviar solicitud"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: VERANO */}
+      {modalVerano && verano && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl animate-in fade-in zoom-in duration-200 overflow-hidden">
+            <div className="bg-[#093E7A] p-4 flex justify-between items-center text-white shrink-0">
+              <h3 className="font-bold flex items-center gap-2">
+                <Sun size={18} /> Inscripción al verano {verano.id_anio_escolar}
+              </h3>
+              <button type="button" onClick={() => setModalVerano(false)} disabled={enviandoVerano}
+                      aria-label="Cerrar" className="hover:rotate-90 transition-transform disabled:opacity-50">
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto">
+              {esNivelacion ? (
+                <div className="bg-[#FFF1E3] border border-[#F8EBDD] rounded-xl p-4">
+                  <p className="text-sm font-bold text-[#701C32] mb-1">Nivelación</p>
+                  <p className="text-xs text-gray-600 mb-2">Te inscribirás para nivelar estos cursos:</p>
+                  <div className="flex flex-wrap gap-1">
+                    {(verano.cursos_nivelacion || []).map((c) => (
+                      <span key={c.id_curso} className="px-2 py-0.5 bg-white border border-[#F8EBDD] text-[#701C32] rounded text-xs font-bold">{c.nombre}</span>
+                    ))}
+                  </div>
+                </div>
+              ) : cargandoCursos ? (
+                <div className="flex items-center justify-center py-8"><Loader2 className="animate-spin text-[#093E7A]" size={28} /></div>
+              ) : errorCursos ? (
+                <ErrorConReintento mensaje={errorCursos} onReintentar={cargarCursosVerano} />
+              ) : (
+                <>
+                  <div>
+                    <p className="block text-xs font-bold text-gray-500 uppercase mb-2">Modalidad</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {([
+                        { v: "CURSOS", t: "Solo cursos", ok: fijos.length > 0 },
+                        { v: "TALLER", t: "Solo taller(es)", ok: talleres.length > 0 },
+                        { v: "CURSOS_Y_TALLER", t: "Cursos + taller(es)", ok: fijos.length > 0 && talleres.length > 0 },
+                      ] as { v: Modalidad; t: string; ok: boolean }[]).map(opt => (
+                        <button
+                          type="button"
+                          key={opt.v}
+                          disabled={!opt.ok}
+                          onClick={() => setModalidadVerano(opt.v)}
+                          className={`px-3 py-2 rounded-lg border font-bold text-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed ${modalidadVerano === opt.v ? "bg-[#093E7A] text-white border-[#093E7A]" : "bg-white text-slate-600 border-slate-200"}`}
+                        >{opt.t}</button>
+                      ))}
+                    </div>
+                    {fijos.length === 0 && talleres.length === 0 && (
+                      <p className="text-xs text-red-600 mt-2">El colegio aún no ha cargado cursos ni talleres de verano para tu aula.</p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {usaCursos && (
+                      <div>
+                        <p className="text-xs font-bold text-gray-500 uppercase mb-2">Cursos</p>
+                        {fijos.length === 0 ? <p className="text-xs text-gray-400 italic">Sin cursos para tu aula.</p> :
+                          fijos.map((c) => (
+                            <label key={c.id_curso} className="flex items-center gap-2 cursor-pointer mb-1.5">
+                              <input type="checkbox" className="w-4 h-4 accent-[#093E7A]" checked={cursosSelV.includes(c.id_curso)} onChange={() => setCursosSelV(prev => toggle(prev, c.id_curso))} />
+                              <span className="text-sm text-gray-600">{c.nombre}</span>
+                            </label>
+                          ))}
+                      </div>
+                    )}
+                    {usaTalleres && (
+                      <div>
+                        <p className="text-xs font-bold text-gray-500 uppercase mb-2">Talleres</p>
+                        {talleres.length === 0 ? <p className="text-xs text-gray-400 italic">Sin talleres.</p> :
+                          talleres.map((c) => (
+                            <label key={c.id_curso} className="flex items-center gap-2 cursor-pointer mb-1.5">
+                              <input type="checkbox" className="w-4 h-4 accent-[#093E7A]" checked={talleresSelV.includes(c.id_curso)} onChange={() => setTalleresSelV(prev => toggle(prev, c.id_curso))} />
+                              <span className="text-sm text-gray-600">{c.nombre}</span>
+                            </label>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <p className="text-xs text-gray-500 bg-[#093E7A]/5 border border-[#093E7A]/10 rounded-lg p-3">
+                Se generará un <strong>pago fijo de verano</strong> que deberás cancelar por completo para ser admitido.
+              </p>
+            </div>
+
+            <div className="flex gap-3 p-4 border-t border-gray-100 shrink-0">
+              <button type="button" onClick={() => setModalVerano(false)} disabled={enviandoVerano}
+                      className="flex-1 py-3 text-gray-500 font-bold text-sm hover:bg-gray-100 rounded-xl transition-colors disabled:opacity-50">
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleInscribirVerano}
+                disabled={enviandoVerano || (!esNivelacion && (cargandoCursos || !!errorCursos || faltaEleccion))}
+                className="flex-1 py-3 bg-[#093E7A] text-white font-bold text-sm rounded-xl hover:bg-[#073365] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {enviandoVerano ? <Loader2 className="animate-spin" size={18} /> : <><Send size={15} /> Confirmar inscripción</>}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -19,6 +19,12 @@ export interface AlumnoBase {
   talla_polo?: string | null;
   colegio_procedencia?: string | null;
   id_grado_ingreso?: number | null;
+  /** Vacante o matrícula sin pagar (solo la lista de Gestión de Estudiantes). */
+  cobros_ingreso_pendientes?: {
+    categoria: "VACANTE" | "MATRICULA" | string;
+    concepto: string;
+    vencido: boolean;
+  }[];
   usuario?: {
     activo: boolean;
     username?: string | null;

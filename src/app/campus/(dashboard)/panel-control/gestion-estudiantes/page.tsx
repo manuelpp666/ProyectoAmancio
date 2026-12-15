@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import { usePermisos } from "@/src/hooks/usePermisos";
 import { NotasFinales } from "@/src/components/Campus/PanelControl/NotasFinales";
 import { CatalogoFaltas } from "@/src/components/Campus/PanelControl/CatalogoFaltas";
 import { ReporteAsistencia } from "@/src/components/Campus/ReporteAsistencia";
+import { RenovacionManual, type AlumnoParaRenovar } from "@/src/components/Campus/PanelControl/RenovacionManual";
 
 // Pestañas del apartado. Los `id` coinciden con el catálogo de permisos.
 const PESTANAS_ESTUDIANTES = [
@@ -87,6 +88,48 @@ function DocumentosAdmision({ alumno }: { alumno: AlumnoBase }) {
     );
 }
 
+/**
+ * Estado del alumno en la lista. El ADMITIDO ya es del colegio pero todavía
+ * no ha pagado su vacante y su matrícula: sale en ámbar (en «Todos»).
+ * Debajo, la vacante o matrícula que tenga sin pagar (en rojo si ya venció).
+ */
+function EstadoAlumno({ alumno }: { alumno: AlumnoBase }) {
+    const estado = alumno.estado_ingreso;
+    const pendientes = Array.isArray(alumno.cobros_ingreso_pendientes) ? alumno.cobros_ingreso_pendientes : [];
+    const clase = estado === "ADMITIDO"
+        ? "bg-amber-100 text-amber-800"
+        : ESTADOS_ACTIVOS.includes(estado)
+            ? "bg-green-100 text-green-700"
+            : estado === "RECHAZADO"
+                ? "bg-red-100 text-red-700"
+                : "bg-blue-100 text-[#093E7A]";
+
+    return (
+        <div className="flex flex-col items-start gap-1">
+            <span
+                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${clase}`}
+                title={estado === "ADMITIDO" ? "Admitido: pasará a ESTUDIANTE cuando tenga pagadas la vacante y la matrícula" : undefined}
+            >
+                {estado}
+            </span>
+            {pendientes.map((c, i) => (
+                <span
+                    key={`${c.categoria}-${i}`}
+                    title={c.concepto}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap border ${
+                        c.vencido
+                            ? "bg-red-50 text-red-700 border-red-200"
+                            : "bg-[#FFF1E3] text-[#701C32] border-[#701C32]/20"
+                    }`}
+                >
+                    <span className="material-symbols-outlined text-[12px]">{c.vencido ? "error" : "schedule"}</span>
+                    {c.categoria === "VACANTE" ? "Vacante" : "Matrícula"} {c.vencido ? "vencida" : "pendiente"}
+                </span>
+            ))}
+        </div>
+    );
+}
+
 function InfoItem({ label, value }: { label: string, value: string }) {
     return (
         <div>
@@ -136,6 +179,11 @@ export default function GestionEstudiantesPage() {
     const [alumnoEditando, setAlumnoEditando] = useState<AlumnoBase | null>(null);
 
     // --- Renovaciones de matrícula ---
+    // Renovación manual: desde la pestaña Renovaciones (alumno por buscar) o
+    // desde una fila de Estudiantes (alumno ya elegido).
+    const [renovacionManual, setRenovacionManual] = useState<{ abierto: boolean; alumno: AlumnoParaRenovar | null }>({
+        abierto: false, alumno: null,
+    });
     const [renovaciones, setRenovaciones] = useState<any[]>([]);
     const [filtroRenovEstado, setFiltroRenovEstado] = useState<"PENDIENTE" | "APROBADA" | "RECHAZADA" | "TODAS">("PENDIENTE");
     const [modalDecision, setModalDecision] = useState<{ abierto: boolean, solicitud: any | null, aprobar: boolean }>({
@@ -253,7 +301,15 @@ export default function GestionEstudiantesPage() {
         }
     };
 
+    // Cada carga lleva un número. Si mientras llega se pidió otra (se siguió
+    // escribiendo, se cambió el filtro), su respuesta se descarta: si no, una
+    // respuesta lenta —la lista completa— podía llegar después de la búsqueda
+    // y pisarla. Es el mismo fallo que tenía Caja y recaudación.
+    const ultimaCarga = useRef(0);
+
     const cargarDatos = async () => {
+        const carga = ++ultimaCarga.current;
+        const vigente = () => carga === ultimaCarga.current;
         setLoading(true);
         try {
             let urlRuta = vista === "postulantes" ? "/alumnos/solicitudes-pendientes" : "/alumnos/";
@@ -277,16 +333,20 @@ export default function GestionEstudiantesPage() {
 
             // Usamos tu función apiFetch pasándole el string limpio
             const response = await apiFetch(urlRuta);
+            if (!vigente()) return;
             if (!response.ok) throw new Error("Error al obtener datos");
 
             const data = await response.json();
-            setAlumnos(data);
-            return data as AlumnoBase[];
+            if (!vigente()) return;
+            const lista: AlumnoBase[] = Array.isArray(data) ? data : [];
+            setAlumnos(lista);
+            return lista;
         } catch (error) {
+            if (!vigente()) return;
             console.error("Error cargando alumnos:", error); // Para ver el error real en la consola de tu navegador
             toast.error("No se pudo conectar con el servidor");
         } finally {
-            setLoading(false);
+            if (vigente()) setLoading(false);
         }
     };
 
@@ -417,10 +477,10 @@ export default function GestionEstudiantesPage() {
                 }
             );
             if (!res.ok) {
-                const body = await res.json().catch(() => null);
-                throw new Error(body?.detail || "Error al procesar la solicitud");
+                throw new Error(await mensajeDeError(res, "Error al procesar la solicitud"));
             }
-            toast.success(modalDecision.aprobar ? "Renovación aprobada y matrícula registrada" : "Solicitud rechazada");
+            const datos = await res.json().catch(() => null);
+            toast.success(datos?.mensaje || (modalDecision.aprobar ? "Renovación aprobada y matrícula registrada" : "Solicitud rechazada"));
             setModalDecision({ abierto: false, solicitud: null, aprobar: true });
             setRespuestaAdmin("");
             cargarRenovaciones();
@@ -545,7 +605,8 @@ export default function GestionEstudiantesPage() {
                         )}
                         {vista === "renovaciones" ? (
                             <div className="space-y-4">
-                                {/* Filtro por estado de la solicitud */}
+                                {/* Filtro por estado de la solicitud + renovación manual */}
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 <div className="flex flex-wrap gap-2">
                                     {(["PENDIENTE", "APROBADA", "RECHAZADA", "TODAS"] as const).map((est) => (
                                         <button
@@ -559,6 +620,17 @@ export default function GestionEstudiantesPage() {
                                             {est === "TODAS" ? "Todas" : est.charAt(0) + est.slice(1).toLowerCase()}
                                         </button>
                                     ))}
+                                </div>
+                                {puedeRenov.editar && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setRenovacionManual({ abierto: true, alumno: null })}
+                                        className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#701C32] text-white text-xs font-bold hover:bg-[#5a1628] transition-colors shadow-sm"
+                                    >
+                                        <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                                        Renovar manualmente
+                                    </button>
+                                )}
                                 </div>
 
                                 <div className="bg-white rounded-xl border border-[#e5e7eb] overflow-hidden shadow-sm">
@@ -772,9 +844,7 @@ export default function GestionEstudiantesPage() {
                                                         </td>
                                                     )}
                                                     <td className="px-6 py-4">
-                                                        <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${ESTADOS_ACTIVOS.includes(alumno.estado_ingreso) ? 'bg-green-100 text-green-700' : alumno.estado_ingreso === 'RECHAZADO' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-[#093E7A]'}`}>
-                                                            {alumno.estado_ingreso}
-                                                        </span>
+                                                        <EstadoAlumno alumno={alumno} />
                                                     </td>
                                                     {vista === "estudiantes" && (
                                                         <td className="px-6 py-4 text-center">
@@ -838,13 +908,27 @@ export default function GestionEstudiantesPage() {
                                                                         <span className="material-symbols-outlined text-[20px]">how_to_reg</span>
                                                                     </button>
                                                                 ) : (
-                                                                    puedeEst.eliminar && <button
+                                                                    <>
+                                                                    {puedeRenov.editar && (
+                                                                        <button
+                                                                            onClick={() => setRenovacionManual({
+                                                                                abierto: true,
+                                                                                alumno: { id_alumno: alumno.id_alumno, nombres: alumno.nombres, apellidos: alumno.apellidos, dni: alumno.dni },
+                                                                            })}
+                                                                            title="Renovar matrícula"
+                                                                            className="p-2 text-slate-400 hover:text-[#701C32] hover:bg-[#701C32]/5 rounded-lg transition-all"
+                                                                        >
+                                                                            <span className="material-symbols-outlined text-[20px]">autorenew</span>
+                                                                        </button>
+                                                                    )}
+                                                                    {puedeEst.eliminar && <button
                                                                         onClick={() => setModalRetiro({ abierto: true, alumno })}
                                                                         title="Retirar estudiante"
                                                                         className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
                                                                     >
                                                                         <span className="material-symbols-outlined text-[20px]">person_remove</span>
-                                                                    </button>
+                                                                    </button>}
+                                                                    </>
                                                                 )
                                                             )}
                                                             {alumno.estado_ingreso === "POSTULANTE" && puedePost.editar && (
@@ -875,6 +959,13 @@ export default function GestionEstudiantesPage() {
             </div>
 
             {/* --- MODAL: EDITAR ESTUDIANTE Y SUS FAMILIARES (Z-60) --- */}
+            <RenovacionManual
+                abierto={renovacionManual.abierto}
+                alumnoInicial={renovacionManual.alumno}
+                puedeEditar={puedeRenov.editar}
+                onCerrar={() => setRenovacionManual({ abierto: false, alumno: null })}
+                onRenovado={() => { if (vista === "renovaciones") cargarRenovaciones(); }}
+            />
             <ModalEditarEstudiante
                 alumno={alumnoEditando}
                 onClose={() => setAlumnoEditando(null)}
@@ -901,7 +992,7 @@ export default function GestionEstudiantesPage() {
 
                             {modalDecision.aprobar ? (
                                 <div className="bg-green-50 border border-green-100 rounded-xl p-3 mb-4 text-xs text-green-800 leading-relaxed">
-                                    Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> (sin sección). Podrás asignarle su sección en la pestaña <b>Asignar Estudiante</b>.
+                                    Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> con la sección de su año anterior si hay cupo, y se le generará el <b>cobro de matrícula</b> de ese año (al pagarlo se crean sus pensiones). Si no tiene sección, asígnala en <b>Asignar Estudiante</b>.
                                 </div>
                             ) : (
                                 <div className="bg-red-50 border border-red-100 rounded-xl p-3 mb-4 text-xs text-red-700 leading-relaxed">

@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useUser } from "@/src/context/userContext";
 import {
   BookOpen, Loader2, AlertCircle, GraduationCap, ClipboardList,
-  FileText, ChevronDown, Calendar, CalendarOff, FolderOpen
+  FileText, ChevronDown, Calendar, CalendarOff, FolderOpen, Lock, Wallet
 } from "lucide-react";
 
 const NOMBRES_BIMESTRE = ["I Bimestre", "II Bimestre", "III Bimestre", "IV Bimestre"];
@@ -14,6 +14,29 @@ import { ResumenNota } from "@/src/interfaces/datos_alumno";
 import { toast } from "sonner";
 import { useAnioAcademico } from "@/src/hooks/useAnioAcademico";
 import { AnioSelector } from "@/src/components/utils/AnioSelector";
+
+/** Lo que manda el servidor (403) cuando el colegio ocultó las notas o el
+ *  alumno no está al día y así se configuró en el panel. */
+interface NotasOcultas {
+  motivo: "DESACTIVADAS" | "DEUDA" | string;
+  mensaje: string;
+  cuotas_vencidas?: number;
+  monto_vencido?: number;
+}
+
+const leerNotasOcultas = (cuerpo: unknown): NotasOcultas | null => {
+  const detalle = (cuerpo as { detail?: unknown } | null)?.detail as
+    (Partial<NotasOcultas> & { codigo?: string }) | undefined;
+  if (!detalle || typeof detalle !== "object" || detalle.codigo !== "NOTAS_NO_DISPONIBLES") return null;
+  return {
+    motivo: String(detalle.motivo || ""),
+    mensaje: typeof detalle.mensaje === "string" && detalle.mensaje
+      ? detalle.mensaje
+      : "Las notas no están disponibles por ahora.",
+    cuotas_vencidas: Number(detalle.cuotas_vencidas || 0),
+    monto_vencido: Number(detalle.monto_vencido || 0),
+  };
+};
 
 interface TareaNota {
   id_tarea: number;
@@ -36,6 +59,7 @@ export default function MisCalificacionesPage() {
   const { id_usuario, loading: userLoading } = useUser();
   const [resumen, setResumen] = useState<ResumenNota[]>([]);
   const [loading, setLoading] = useState(true);
+  const [notasOcultas, setNotasOcultas] = useState<NotasOcultas | null>(null);
 
   // Curso seleccionado en el combobox
   const [cursoSeleccionado, setCursoSeleccionado] = useState<string>("");
@@ -45,8 +69,19 @@ export default function MisCalificacionesPage() {
   // 1. Cargar la lista de cursos con su resumen de notas
   const fetchResumen = useCallback(async (uid: number, anio: string) => {
     setLoading(true);
+    setNotasOcultas(null);
     try {
       const res = await apiFetch(`/gestion/resumen-notas/${uid}?anio=${anio}`);
+      if (res.status === 403) {
+        // Notas ocultas por el colegio o por deuda: no es un error, se
+        // enseña el motivo en lugar de la tabla.
+        const oculto = leerNotasOcultas(await res.json().catch(() => null));
+        if (oculto) {
+          setResumen([]);
+          setNotasOcultas(oculto);
+          return;
+        }
+      }
       if (!res.ok) throw new Error("Error al cargar notas");
       const data = await res.json();
       setResumen(Array.isArray(data) ? data : []);
@@ -136,6 +171,38 @@ export default function MisCalificacionesPage() {
         </div>
       </header>
 
+      {notasOcultas ? (
+        <div className="bg-white rounded-2xl p-8 md:p-14 text-center border border-[#701C32]/15 shadow-sm">
+          <div className="bg-[#FFF1E3] w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4 text-[#701C32]">
+            {notasOcultas.motivo === "DEUDA" ? <Wallet size={36} /> : <Lock size={36} />}
+          </div>
+          <h3 className="text-lg font-bold text-gray-800 mb-2">
+            {notasOcultas.motivo === "DEUDA"
+              ? "Tus notas no están disponibles"
+              : "Las notas no están disponibles por ahora"}
+          </h3>
+          <p className="text-gray-600 text-sm max-w-md mx-auto">{notasOcultas.mensaje}</p>
+          {notasOcultas.motivo === "DEUDA" && (notasOcultas.cuotas_vencidas ?? 0) > 0 && (
+            <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-x-6 gap-y-2 bg-[#FFF1E3] text-[#701C32] rounded-xl px-5 py-3">
+              <span className="text-sm">
+                <strong className="font-black">{notasOcultas.cuotas_vencidas}</strong>{" "}
+                cuota{notasOcultas.cuotas_vencidas === 1 ? "" : "s"} vencida{notasOcultas.cuotas_vencidas === 1 ? "" : "s"}
+              </span>
+              <span className="text-sm">
+                Total:{" "}
+                <strong className="font-black">
+                  S/ {(notasOcultas.monto_vencido ?? 0).toLocaleString("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
+              </span>
+            </div>
+          )}
+          {notasOcultas.motivo === "DEUDA" && (
+            <p className="text-gray-400 text-xs mt-4">
+              Si ya pagaste, tus notas aparecerán en cuanto el colegio registre el pago.
+            </p>
+          )}
+        </div>
+      ) : (<>
       {/* COMBOBOX DE CURSO */}
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
         <label className="block text-xs font-bold text-gray-500 uppercase mb-2 flex items-center gap-2">
@@ -278,6 +345,7 @@ export default function MisCalificacionesPage() {
           </div>
         </div>
       )}
+      </>)}
     </div>
   );
 }

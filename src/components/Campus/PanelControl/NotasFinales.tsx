@@ -4,7 +4,8 @@
  * Notas finales de cada curso, por bimestre y por alumno.
  *
  * Solo lee. No hay ningún botón que escriba: esta pantalla no puede alterar
- * una nota ni por accidente.
+ * una nota ni por accidente. Lo único que se cambia aquí es si los alumnos ven
+ * sus notas en el campus (tarjeta <VisibilidadNotas />, arriba de los filtros).
  *
  * La tabla puede tener 26 columnas y cientos de filas, así que:
  *   - se pagina por alumno (el servidor manda 25 por vez)
@@ -23,6 +24,7 @@ import { Download, FileStack, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch, mensajeDeError } from "@/src/lib/api";
 import { generarPDFLibreta, generarPDFLibretas, type DatosLibreta } from "@/src/lib/pdfLibreta";
+import { VisibilidadNotas } from "./VisibilidadNotas";
 
 interface Columna {
   id_curso: number; curso: string;
@@ -247,6 +249,9 @@ export function NotasFinales() {
 
   return (
     <div className="p-4 md:p-6 space-y-4">
+
+      {/* ------------------------------------- visibilidad para alumnos */}
+      <VisibilidadNotas />
 
       {/* ------------------------------------------------------ filtros */}
       <div className="bg-white border border-gray-200 rounded-xl p-4">
