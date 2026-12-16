@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { apiFetch } from "@/src/lib/api";
 import { AlumnoBase } from "@/src/interfaces/admision";
 import { Familiar, PARENTESCOS } from "@/src/interfaces/familiar";
+import { ExoneracionPagos } from "./ExoneracionPagos";
 
 interface Grado {
   id_grado: number;
@@ -37,7 +38,7 @@ const input =
 const label = "text-[11px] font-bold text-slate-600 uppercase tracking-wide";
 
 export function ModalEditarEstudiante({ alumno, onClose, onSaved }: Props) {
-  const [tab, setTab] = useState<"datos" | "familiares">("datos");
+  const [tab, setTab] = useState<"datos" | "familiares" | "exoneracion">("datos");
   const [grados, setGrados] = useState<Grado[]>([]);
   const [guardando, setGuardando] = useState(false);
 
@@ -95,10 +96,14 @@ export function ModalEditarEstudiante({ alumno, onClose, onSaved }: Props) {
     }
   }, []);
 
+  // Al abrir (u otro alumno) se empieza por sus datos. Tras guardar se recarga
+  // el mismo alumno y se queda en la pestaña en la que estaba.
+  const idAbierto = alumno?.id_alumno;
+  useEffect(() => { setTab("datos"); }, [idAbierto]);
+
   // Volcar los datos del alumno al abrir
   useEffect(() => {
     if (!alumno) return;
-    setTab("datos");
     setForm({
       nombres: alumno.nombres ?? "",
       apellidos: alumno.apellidos ?? "",
@@ -297,6 +302,7 @@ export function ModalEditarEstudiante({ alumno, onClose, onSaved }: Props) {
           {([
             { id: "datos", label: "Datos del estudiante", icon: "person" },
             { id: "familiares", label: `Familiares (${familiares.length})`, icon: "family_restroom" },
+            { id: "exoneracion", label: "Exoneración de pagos", icon: "redeem" },
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -453,6 +459,11 @@ export function ModalEditarEstudiante({ alumno, onClose, onSaved }: Props) {
               </button>
             </div>
           </form>
+        )}
+
+        {/* --- TAB: EXONERACIÓN DE PAGOS --- */}
+        {tab === "exoneracion" && (
+          <ExoneracionPagos idAlumno={alumno.id_alumno} onCerrar={onClose} onGuardado={onSaved} />
         )}
 
         {/* --- TAB: FAMILIARES --- */}

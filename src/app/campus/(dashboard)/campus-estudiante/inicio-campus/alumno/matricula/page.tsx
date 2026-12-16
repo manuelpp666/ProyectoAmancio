@@ -4,7 +4,8 @@
  * año siguiente, cada una con su botón:
  *
  *   - Año REGULAR: envía una solicitud de renovación que aprueba el colegio
- *     (al aprobarla se crean la matrícula y su cobro). Exige estar al día.
+ *     (al aprobarla se crean la matrícula y su cobro). Exige tener pagado
+ *     todo el año que cursa, hasta diciembre, aunque la cuota no haya vencido.
  *   - VERANO: inscripción directa con su pago fijo. No exige estar al día.
  *
  * Son independientes: si las dos inscripciones están abiertas, puede hacer
@@ -32,14 +33,17 @@ interface SolicitudMatricula {
   fecha_solicitud: string;
 }
 
-interface PagoVencido {
+interface PagoPendiente {
   id_pago: number;
   concepto: string;
   monto: number;
   fecha_vencimiento?: string | null;
+  vencido: boolean;
 }
 
 interface InfoRenovacion {
+  /** Ya inscrito en el año siguiente y con esa matrícula sin pagar. */
+  matricula_por_pagar?: { concepto: string; monto: number; fecha_vencimiento?: string | null; vencido: boolean } | null;
   alumno: { id_alumno: number; nombres: string; apellidos: string; dni?: string };
   matricula_actual: {
     anio: string;
@@ -61,9 +65,12 @@ interface InfoRenovacion {
   inscripciones_abiertas: boolean;
   inscripcion_inicio?: string | null;
   inscripcion_fin?: string | null;
-  al_dia: boolean;
-  deuda_vencida: number;
-  pagos_vencidos: PagoVencido[];
+  /** Año cuyos pagos se exigen (el que cursa). */
+  anio_pagos?: string | null;
+  /** Tiene pagado todo ese año y nada vencido de antes. Lo decide el servidor. */
+  pagos_completos: boolean;
+  pagos_pendientes: PagoPendiente[];
+  total_pendiente: number;
   solicitudes: SolicitudMatricula[];
 }
 
@@ -300,6 +307,10 @@ export default function MatriculaPage() {
         setComentario("");
       } else {
         toast.error(await mensajeDeError(res, "No se pudo enviar la solicitud."));
+        // Rechazada por una regla (le falta un pago, cerró la inscripción…):
+        // se cierra para que vea el motivo en la tarjeta. Si falló el servidor
+        // se deja abierta para reintentar sin volver a escribir.
+        if (res.status === 400 || res.status === 409) setModalRegular(false);
       }
       // En los dos casos se recarga: si falló porque algo cambió (otra
       // solicitud, cerró la inscripción) la tarjeta lo muestra.
@@ -425,6 +436,21 @@ export default function MatriculaPage() {
         </Centrado>
       );
     }
+    if (info.ya_matriculado_destino && info.matricula_por_pagar) {
+      const cobro = info.matricula_por_pagar;
+      return (
+        <Centrado icono={<Wallet size={40} className="text-[#701C32]" />} titulo="Falta pagar tu matrícula">
+          Tu inscripción para el año {info.anio_destino} fue aprobada. Serás estudiante de ese año cuando pagues la matrícula.
+          <div className={`mt-4 rounded-xl border p-3 text-left ${cobro.vencido ? "bg-red-50 border-red-200 text-red-700" : "bg-[#FFF1E3] border-[#F8EBDD] text-[#701C32]"}`}>
+            <p className="text-xs font-bold break-words">{cobro.concepto}</p>
+            <p className="text-lg font-black">{soles(cobro.monto)}</p>
+            {cobro.fecha_vencimiento && (
+              <p className="text-xs">{cobro.vencido ? "Venció el" : "Vence el"} {formatearFecha(cobro.fecha_vencimiento)}</p>
+            )}
+          </div>
+        </Centrado>
+      );
+    }
     if (info.ya_matriculado_destino) {
       return (
         <Centrado icono={<CheckCircle size={40} className="text-green-500" />} titulo="Ya estás matriculado">
@@ -443,8 +469,11 @@ export default function MatriculaPage() {
       );
     }
 
+    const porPagar = info.pagos_pendientes ?? [];
+    const hayVencidos = porPagar.some((p) => p.vencido);
+
     const motivoBloqueo = info.puede_solicitar ? null
-      : !info.al_dia ? "Regulariza tu deuda para inscribirte"
+      : !info.pagos_completos ? `Completa tus pagos${info.anio_pagos ? ` del ${info.anio_pagos}` : ""} para inscribirte`
         : info.inscripcion_estado === "PROXIMAMENTE" ? "Inscripciones aún no abiertas"
           : info.inscripcion_estado === "CERRADA" ? "Inscripciones cerradas"
             : info.inscripcion_estado === "NO_CONFIGURADO" ? "Inscripciones no habilitadas"
@@ -455,13 +484,13 @@ export default function MatriculaPage() {
         <div className="flex items-center justify-center gap-4 bg-[#FFF1E3] border border-[#F8EBDD] rounded-2xl p-4 mb-4">
           <div className="text-center min-w-0">
             <p className="text-[9px] uppercase font-bold text-gray-400">Actual</p>
-            <p className="font-black text-[#701C32] truncate">{info.matricula_actual?.grado || "—"}</p>
+            <p className="font-black text-[#701C32] text-sm sm:text-base leading-tight break-words">{info.matricula_actual?.grado || "—"}</p>
             <p className="text-[10px] text-gray-400">{info.matricula_actual?.anio}</p>
           </div>
           <ArrowRight className="text-[#701C32] shrink-0" size={22} />
           <div className="text-center min-w-0">
             <p className="text-[9px] uppercase font-bold text-gray-400">Siguiente</p>
-            <p className="font-black text-[#701C32] truncate">{info.grado_destino || "—"}</p>
+            <p className="font-black text-[#701C32] text-sm sm:text-base leading-tight break-words">{info.grado_destino || "—"}</p>
             <p className="text-[10px] text-gray-400">{info.anio_destino}</p>
           </div>
         </div>
@@ -476,32 +505,41 @@ export default function MatriculaPage() {
 
           <VentanaInscripcion estado={info.inscripcion_estado} inicio={info.inscripcion_inicio} fin={info.inscripcion_fin} />
 
-          {!info.al_dia && (
-            <div className="bg-red-50 border border-red-200 rounded-xl p-4">
+          {!info.pagos_completos && (
+            <div className={`border rounded-xl p-4 ${hayVencidos ? "bg-red-50 border-red-200" : "bg-amber-50 border-amber-200"}`}>
               <div className="flex items-start gap-2">
-                <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5" />
+                <AlertTriangle size={16} className={`shrink-0 mt-0.5 ${hayVencidos ? "text-red-600" : "text-amber-600"}`} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs text-red-800 leading-relaxed">
-                    <span className="font-bold">Tienes pagos vencidos.</span> Para inscribirte al año regular
-                    primero debes regularizarlos.
+                  <p className={`text-xs leading-relaxed ${hayVencidos ? "text-red-800" : "text-amber-900"}`}>
+                    <span className="font-bold">
+                      Te {porPagar.length === 1 ? "falta 1 pago" : `faltan ${porPagar.length} pagos`}.
+                    </span>{" "}
+                    Para inscribirte al año regular necesitas tener pagado todo el año
+                    {info.anio_pagos ? ` ${info.anio_pagos}` : ""}, hasta diciembre, aunque la cuota todavía no haya vencido.
                   </p>
-                  <div className="mt-3 bg-white/70 rounded-lg border border-red-100 divide-y divide-red-50">
-                    {info.pagos_vencidos.slice(0, 4).map((p) => (
-                      <div key={p.id_pago} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <span className="text-[11px] font-bold text-gray-700 truncate">{p.concepto}</span>
-                        <span className="text-[11px] font-black text-red-600 shrink-0">{soles(p.monto)}</span>
-                      </div>
+                  <ul className="mt-3 bg-white/80 rounded-lg border border-black/5 divide-y divide-black/5 max-h-56 overflow-y-auto">
+                    {porPagar.map((p) => (
+                      <li key={p.id_pago} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-bold text-gray-700 break-words">{p.concepto}</p>
+                          <p className={`text-[10px] ${p.vencido ? "text-red-600 font-bold" : "text-gray-500"}`}>
+                            {p.vencido ? "Vencido" : "Por vencer"}
+                            {p.fecha_vencimiento ? ` · ${formatearFecha(p.fecha_vencimiento)}` : ""}
+                          </p>
+                        </div>
+                        <span className={`text-[11px] font-black shrink-0 ${p.vencido ? "text-red-600" : "text-gray-700"}`}>
+                          {soles(p.monto)}
+                        </span>
+                      </li>
                     ))}
-                    {info.pagos_vencidos.length > 4 && (
-                      <p className="px-3 py-2 text-[11px] text-gray-400 font-medium">
-                        y {info.pagos_vencidos.length - 4} cargo(s) más...
-                      </p>
-                    )}
+                  </ul>
+                  <div className={`flex items-center justify-between gap-3 mt-3 pt-3 border-t ${hayVencidos ? "border-red-200" : "border-amber-200"}`}>
+                    <span className="text-[10px] font-black text-gray-700 uppercase tracking-widest">Total por pagar</span>
+                    <span className="text-lg font-black text-[#701C32] shrink-0">{soles(info.total_pendiente)}</span>
                   </div>
-                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-red-200">
-                    <span className="text-[10px] font-black text-red-700 uppercase tracking-widest">Total vencido</span>
-                    <span className="text-lg font-black text-red-600">{soles(info.deuda_vencida)}</span>
-                  </div>
+                  <p className="mt-2 text-[11px] text-gray-600 leading-relaxed">
+                    Si pagas por el BCP, el pago aparecerá aquí cuando el colegio procese el reporte del banco; no es inmediato.
+                  </p>
                   <Link
                     href="/campus/campus-estudiante/inicio-campus/tramites"
                     className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-[#093E7A] hover:bg-[#073365] text-white py-2.5 rounded-lg font-bold text-xs uppercase tracking-wider transition-colors"
@@ -518,9 +556,9 @@ export default function MatriculaPage() {
           type="button"
           onClick={() => setModalRegular(true)}
           disabled={!info.puede_solicitar}
-          className="mt-auto w-full bg-[#701C32] hover:bg-[#5a1628] disabled:opacity-40 disabled:cursor-not-allowed text-white py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-red-900/10"
+          className="mt-auto w-full bg-[#701C32] hover:bg-[#5a1628] disabled:opacity-40 disabled:cursor-not-allowed text-white px-4 py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-lg shadow-red-900/10"
         >
-          {info.puede_solicitar ? <Send size={16} /> : <Lock size={16} />}
+          {info.puede_solicitar ? <Send size={16} className="shrink-0" /> : <Lock size={16} className="shrink-0" />}
           {info.puede_solicitar ? `Inscribirme al año regular ${info.anio_destino}` : motivoBloqueo}
         </button>
       </>
@@ -648,7 +686,7 @@ export default function MatriculaPage() {
                 ].map(([etiqueta, valor]) => (
                   <div key={etiqueta} className="bg-white/10 rounded-xl p-3 backdrop-blur-sm min-w-0">
                     <p className="text-[9px] uppercase font-bold text-white/60">{etiqueta}</p>
-                    <p className="font-black text-base sm:text-lg capitalize truncate">{valor}</p>
+                    <p className="font-black text-base sm:text-lg leading-tight first-letter:uppercase break-words">{valor}</p>
                   </div>
                 ))}
               </div>

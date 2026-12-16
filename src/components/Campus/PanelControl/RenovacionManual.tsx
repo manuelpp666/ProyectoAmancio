@@ -38,7 +38,7 @@ interface VistaPrevia {
   condicion: string;
   seccion: { id_seccion: number; nombre: string; heredada: boolean } | null;
   deuda: { al_dia: boolean; cuotas_vencidas: number; monto_vencido: number };
-  cobro: { nuevo: boolean; nombre: string; monto: number; vence: string | null; estado: string } | null;
+  cobro: { nuevo: boolean; nombre: string; monto: number; vence: string | null; estado: string; exoneracion?: number } | null;
   avisos: string[];
   bloqueo: string | null;
   puede_renovar: boolean;
@@ -384,7 +384,11 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
                       </p>
                     )}
 
-                    {vista.cobro && !vista.bloqueo && (
+                    {vista.cobro && !vista.bloqueo && (vista.cobro.estado === "EXONERADO" ? (
+                      <p className="bg-[#FFF1E3] rounded-lg px-3 py-2 text-xs font-bold text-[#701C32]">
+                        Exonerado al 100 %: no se le generará ningún cobro y quedará como ESTUDIANTE.
+                      </p>
+                    ) : (
                       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-[#FFF1E3] rounded-lg px-3 py-2 text-xs">
                         <span className="font-bold text-[#701C32]">
                           {vista.cobro.nuevo ? "Se generará el cobro: " : "Ya tiene el cobro: "}{vista.cobro.nombre}
@@ -392,9 +396,10 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
                         <span className="text-gray-600">
                           {soles(vista.cobro.monto)} · vence {fechaCorta(vista.cobro.vence)}
                           {!vista.cobro.nuevo && ` · ${vista.cobro.estado.toLowerCase()}`}
+                          {!!vista.cobro.exoneracion && ` · con ${vista.cobro.exoneracion} % de exoneración`}
                         </span>
                       </div>
-                    )}
+                    ))}
 
                     {vista.avisos.length > 0 && (
                       <ul className="list-disc pl-5 space-y-1 text-gray-600 text-xs">
@@ -430,7 +435,7 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
         <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 px-5 py-3 border-t border-gray-100 bg-gray-50 shrink-0">
           <p className="text-[11px] text-gray-500">
             {!puedeEditar ? "Solo lectura: no tienes permiso para renovar matrículas."
-              : "No depende de las fechas de inscripción. Queda como renovación aprobada, con su cobro de matrícula; al pagarlo se generan sus pensiones."}
+              : "No depende de las fechas de inscripción. Queda como renovación aprobada, con su cobro de matrícula; al pagarlo será ESTUDIANTE y se generan sus pensiones."}
           </p>
           <div className="flex gap-2 justify-end">
             <button type="button" onClick={onCerrar} disabled={guardando}

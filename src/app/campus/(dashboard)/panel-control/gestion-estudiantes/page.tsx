@@ -88,16 +88,42 @@ function DocumentosAdmision({ alumno }: { alumno: AlumnoBase }) {
     );
 }
 
+/** «1ero de Secundaria»: el número solo no dice de qué nivel es. */
+const nombreGrado = (grado?: AlumnoBase["grado_ingreso"] | null) => {
+    if (!grado?.nombre) return "No definido";
+    const nivel = grado.nivel?.trim();
+    return nivel ? `${grado.nombre} de ${nivel.charAt(0).toUpperCase()}${nivel.slice(1).toLowerCase()}` : grado.nombre;
+};
+
+/** «Exonerado 50 %» si el alumno tiene exoneración de pagos. */
+function BadgeExonerado({ porcentaje }: { porcentaje?: number | null }) {
+    if (!porcentaje) return null;
+    return (
+        <span
+            title="Exoneración de matrícula, pensiones y módulos"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap border bg-[#093E7A]/5 text-[#093E7A] border-[#093E7A]/20"
+        >
+            <span className="material-symbols-outlined text-[12px]">redeem</span>
+            Exonerado {porcentaje} %
+        </span>
+    );
+}
+
 /**
  * Estado del alumno en la lista. El ADMITIDO ya es del colegio pero todavía
  * no ha pagado su vacante y su matrícula: sale en ámbar (en «Todos»).
  * Debajo, la vacante o matrícula que tenga sin pagar (en rojo si ya venció).
+ * El SIN MATRICULA terminó su año y aún no paga la del siguiente: en guinda,
+ * con el año en el que ya está inscrito si renovó.
  */
 function EstadoAlumno({ alumno }: { alumno: AlumnoBase }) {
     const estado = alumno.estado_ingreso;
     const pendientes = Array.isArray(alumno.cobros_ingreso_pendientes) ? alumno.cobros_ingreso_pendientes : [];
+    const sinMatricula = estado === "SIN MATRICULA";
     const clase = estado === "ADMITIDO"
         ? "bg-amber-100 text-amber-800"
+        : sinMatricula
+        ? "bg-[#701C32] text-white"
         : ESTADOS_ACTIVOS.includes(estado)
             ? "bg-green-100 text-green-700"
             : estado === "RECHAZADO"
@@ -107,11 +133,19 @@ function EstadoAlumno({ alumno }: { alumno: AlumnoBase }) {
     return (
         <div className="flex flex-col items-start gap-1">
             <span
-                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${clase}`}
-                title={estado === "ADMITIDO" ? "Admitido: pasará a ESTUDIANTE cuando tenga pagadas la vacante y la matrícula" : undefined}
+                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${clase}`}
+                title={estado === "ADMITIDO"
+                    ? "Admitido: pasará a ESTUDIANTE cuando tenga pagadas la vacante y la matrícula"
+                    : sinMatricula ? "Terminó su año: volverá a ESTUDIANTE cuando pague la matrícula del siguiente" : undefined}
             >
-                {estado}
+                {sinMatricula ? "SIN MATRÍCULA" : estado}
             </span>
+            {sinMatricula && (
+                <span className="text-[10px] font-bold text-[#617489] whitespace-nowrap">
+                    {alumno.anio_inscrito ? `Renovó para ${alumno.anio_inscrito}` : "Aún no renueva"}
+                </span>
+            )}
+            <BadgeExonerado porcentaje={alumno.exoneracion_pago} />
             {pendientes.map((c, i) => (
                 <span
                     key={`${c.categoria}-${i}`}
@@ -142,7 +176,7 @@ function InfoItem({ label, value }: { label: string, value: string }) {
 export default function GestionEstudiantesPage() {
 
     const [busqueda, setBusqueda] = useState("");
-    const [filtroEstadoEstudiante, setFiltroEstadoEstudiante] = useState<"ESTUDIANTE" | "RETIRADO" | "TODOS">("ESTUDIANTE");
+    const [filtroEstadoEstudiante, setFiltroEstadoEstudiante] = useState<"ESTUDIANTE" | "SIN MATRICULA" | "RETIRADO" | "TODOS">("ESTUDIANTE");
     const [alumnos, setAlumnos] = useState<AlumnoBase[]>([]);
     const [loading, setLoading] = useState(true);
     // Vista actual: "estudiantes" | "postulantes" | "renovaciones" | "verano" | "notas"
@@ -191,6 +225,8 @@ export default function GestionEstudiantesPage() {
     });
     const [respuestaAdmin, setRespuestaAdmin] = useState("");
     const [procesando, setProcesando] = useState(false);
+    // El administrador confirma que aprueba aunque al alumno le falten pagos.
+    const [confirmaDeudaRenov, setConfirmaDeudaRenov] = useState(false);
 
     // --- Modal de Retiro de Estudiante ---
     const [modalRetiro, setModalRetiro] = useState<{ abierto: boolean; alumno: AlumnoBase | null }>({
@@ -237,9 +273,11 @@ export default function GestionEstudiantesPage() {
 
     const abrirModalReincorporar = (alumno: AlumnoBase) => {
         cargarGrados();
-        setIdGradoReincorporar(alumno.id_grado_ingreso || "");
-        if (alumno.id_grado_ingreso) {
-            cargarSecciones(alumno.id_grado_ingreso);
+        // Se propone el último grado que cursó, no con el que entró al colegio.
+        const idGrado = alumno.grado_actual?.id_grado ?? alumno.id_grado_ingreso;
+        setIdGradoReincorporar(idGrado || "");
+        if (idGrado) {
+            cargarSecciones(idGrado);
         } else {
             setListaSecciones([]);
         }
@@ -473,9 +511,26 @@ export default function GestionEstudiantesPage() {
                 {
                     method: "PATCH",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ aprobado: modalDecision.aprobar, respuesta_admin: respuestaAdmin || null })
+                    body: JSON.stringify({
+                        aprobado: modalDecision.aprobar,
+                        respuesta_admin: respuestaAdmin || null,
+                        confirmar_deuda: modalDecision.aprobar && confirmaDeudaRenov,
+                    })
                 }
             );
+            if (res.status === 409) {
+                // Le faltan pagos y no se había confirmado (o cambiaron desde que
+                // se abrió la lista): se enseñan los de ahora y se pide confirmar.
+                const detalle = (await res.clone().json().catch(() => null))?.detail;
+                if (detalle?.codigo === "DEUDA_POR_CONFIRMAR") {
+                    setModalDecision((prev) => prev.solicitud
+                        ? { ...prev, solicitud: { ...prev.solicitud, pagos: detalle.pagos } }
+                        : prev);
+                    setConfirmaDeudaRenov(false);
+                    toast.warning(detalle.mensaje || "Al alumno le faltan pagos. Confirma si igual quieres aprobar.");
+                    return;
+                }
+            }
             if (!res.ok) {
                 throw new Error(await mensajeDeError(res, "Error al procesar la solicitud"));
             }
@@ -490,6 +545,14 @@ export default function GestionEstudiantesPage() {
             setProcesando(false);
         }
     };
+
+    // Espacio duro (\u00a0): que «S/» y el importe no queden en líneas distintas.
+    const solesRenov = (n: number) =>
+        `S/\u00a0${Number(n || 0).toLocaleString("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    // Se está aprobando una solicitud de alguien a quien le faltan pagos del año.
+    const pagosDecision = modalDecision.solicitud?.pagos;
+    const faltaPagarRenov = modalDecision.aprobar && !!pagosDecision && !pagosDecision.error && !pagosDecision.completo;
 
     const badgeRenovacion = (estado: string) => {
         const map: any = {
@@ -512,21 +575,53 @@ export default function GestionEstudiantesPage() {
             setCargandoDetalle(false);
         }
     };
+    // Año en el que quedarán inscritos los que se admitan: el que tenga las
+    // inscripciones abiertas. undefined = sin saber; null = ninguno abierto.
+    const [anioAdmision, setAnioAdmision] = useState<string | null | undefined>(undefined);
+    const cargarAnioAdmision = async () => {
+        try {
+            const res = await apiFetch("/enrollment/opciones-inscripcion");
+            if (!res.ok) throw new Error();
+            setAnioAdmision((await res.json())?.anio_admision ?? null);
+        } catch {
+            // Solo es informativo: el servidor lo comprueba al admitir.
+            setAnioAdmision(undefined);
+        }
+    };
+    useEffect(() => {
+        if (vista === "postulantes") cargarAnioAdmision();
+    }, [vista]);
+
+    const [decidiendo, setDecidiendo] = useState(false);
+    const decidiendoRef = useRef(false);
+
     // 2. Función Principal de Decisión
     const ejecutarDecision = async (id: number, aprobado: boolean, motivo?: string) => {
+        if (decidiendoRef.current) return; // doble clic
+        decidiendoRef.current = true;
+        setDecidiendo(true);
         setModalInfo({ abierto: false, datos: null });
-        const url = `/alumnos/decidir-admision/${id}?aprobado=${aprobado}${motivo ? `&motivo=${motivo}` : ""}`;
+        const url = `/alumnos/decidir-admision/${id}?aprobado=${aprobado}${motivo ? `&motivo=${encodeURIComponent(motivo)}` : ""}`;
 
         const promise = apiFetch(url, { method: "POST" }).then(async (res) => {
-            if (!res.ok) throw new Error();
+            if (!res.ok) {
+                // 409: ya la decidió otro, o no hay año abierto. Se refresca.
+                if (res.status === 409) { cargarDatos(); cargarAnioAdmision(); }
+                throw new Error(await mensajeDeError(res, "Error al procesar la solicitud"));
+            }
             cargarDatos();
-            return res.json();
+            return res.json().catch(() => null);
+        }).finally(() => {
+            decidiendoRef.current = false;
+            setDecidiendo(false);
         });
 
         toast.promise(promise, {
             loading: 'Procesando...',
-            success: aprobado ? 'Alumno admitido correctamente' : 'Postulación rechazada',
-            error: 'Error al procesar la solicitud',
+            success: (data) => data?.message || (aprobado ? 'Alumno admitido correctamente' : 'Postulación rechazada'),
+            error: (e) => e instanceof TypeError
+                ? 'No se pudo conectar con el servidor. Actualiza la lista antes de reintentar.'
+                : e?.message || 'Error al procesar la solicitud',
         });
 
         if (!aprobado) {
@@ -658,8 +753,8 @@ export default function GestionEstudiantesPage() {
                                                             <td className="px-6 py-4 text-sm font-bold text-[#111418]">{sol.alumno_nombre}</td>
                                                             <td className="px-6 py-4 text-sm text-[#4b5563]">{sol.alumno_dni || "—"}</td>
                                                             <td className="px-6 py-4 text-sm text-[#4b5563]">
-                                                                <span className="inline-flex items-center gap-1.5">
-                                                                    <span className="text-gray-400">{sol.grado_actual || "—"}</span>
+                                                                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                                                    <span className="text-gray-500">{sol.grado_actual || "—"}</span>
                                                                     <span className="material-symbols-outlined text-[16px] text-[#093E7A]">arrow_forward</span>
                                                                     <span className="font-bold text-[#093E7A]">{sol.grado_destino || "—"}</span>
                                                                 </span>
@@ -672,6 +767,19 @@ export default function GestionEstudiantesPage() {
                                                                 <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${badgeRenovacion(sol.estado)}`}>
                                                                     {sol.estado}
                                                                 </span>
+                                                                {!!sol.pagos?.exoneracion && (
+                                                                    <div className="mt-1"><BadgeExonerado porcentaje={sol.pagos.exoneracion} /></div>
+                                                                )}
+                                                                {sol.pagos?.error ? (
+                                                                    <p className="mt-1 text-[11px] text-gray-500">No se pudieron revisar sus pagos</p>
+                                                                ) : sol.pagos && !sol.pagos.completo ? (
+                                                                    <p className={`mt-1 text-[11px] font-bold ${sol.pagos.cantidad_vencida > 0 ? "text-red-600" : "text-amber-700"}`}>
+                                                                        Debe {sol.pagos.cantidad} pago{sol.pagos.cantidad !== 1 ? "s" : ""} · {solesRenov(sol.pagos.total)}
+                                                                    </p>
+                                                                ) : null}
+                                                                {sol.pagos?.aviso_pension && (
+                                                                    <p className="mt-1 text-[11px] font-bold text-amber-700" title={sol.pagos.aviso_pension}>Sin última pensión generada</p>
+                                                                )}
                                                             </td>
                                                             <td className="px-6 py-4 text-right">
                                                                 {sol.estado === "PENDIENTE" && !puedeRenov.editar ? (
@@ -679,11 +787,11 @@ export default function GestionEstudiantesPage() {
                                                                 ) : sol.estado === "PENDIENTE" ? (
                                                                     <div className="flex justify-end gap-2">
                                                                         <button
-                                                                            onClick={() => { setRespuestaAdmin(""); setModalDecision({ abierto: true, solicitud: sol, aprobar: true }); }}
+                                                                            onClick={() => { setRespuestaAdmin(""); setConfirmaDeudaRenov(false); setModalDecision({ abierto: true, solicitud: sol, aprobar: true }); }}
                                                                             className="px-3 py-1 bg-green-600 text-white rounded text-xs font-bold hover:bg-green-700 transition-colors"
                                                                         >APROBAR</button>
                                                                         <button
-                                                                            onClick={() => { setRespuestaAdmin(""); setModalDecision({ abierto: true, solicitud: sol, aprobar: false }); }}
+                                                                            onClick={() => { setRespuestaAdmin(""); setConfirmaDeudaRenov(false); setModalDecision({ abierto: true, solicitud: sol, aprobar: false }); }}
                                                                             className="px-3 py-1 bg-red-100 text-red-600 rounded text-xs font-bold hover:bg-red-200 transition-colors"
                                                                         >RECHAZAR</button>
                                                                     </div>
@@ -776,9 +884,19 @@ export default function GestionEstudiantesPage() {
                             </div>
                         ) : (
                         <div className="space-y-4">
+                            {vista === "postulantes" && anioAdmision !== undefined && (
+                                <p className="flex items-start gap-2 bg-[#FFF1E3] border border-[#701C32]/20 text-[#701C32] rounded-xl px-4 py-3 text-xs leading-relaxed">
+                                    <span className="material-symbols-outlined text-[18px] shrink-0">{anioAdmision ? "event_available" : "event_busy"}</span>
+                                    {anioAdmision ? (
+                                        <span>Al admitir, el alumno queda <b>inscrito en el año {anioAdmision}</b> en su grado de ingreso, con sus cobros de vacante y matrícula.</span>
+                                    ) : (
+                                        <span><b>No hay ningún año con las inscripciones abiertas</b>, así que no se puede admitir. Revisa las fechas de inscripción en <Link href="/campus/panel-control/gestion-academica" className="font-bold underline">Estructura Escolar</Link>.</span>
+                                    )}
+                                </p>
+                            )}
                             {vista === "estudiantes" && (
                                 <div className="flex flex-wrap items-center gap-2">
-                                    {(["ESTUDIANTE", "RETIRADO", "TODOS"] as const).map((est) => (
+                                    {(["ESTUDIANTE", "SIN MATRICULA", "RETIRADO", "TODOS"] as const).map((est) => (
                                         <button
                                             key={est}
                                             onClick={() => setFiltroEstadoEstudiante(est)}
@@ -786,15 +904,17 @@ export default function GestionEstudiantesPage() {
                                                 filtroEstadoEstudiante === est
                                                     ? est === "RETIRADO"
                                                         ? "bg-red-600 border-red-600 text-white"
+                                                        : est === "SIN MATRICULA"
+                                                        ? "bg-[#701C32] border-[#701C32] text-white"
                                                         : "bg-[#093E7A] border-[#093E7A] text-white"
                                                     : "bg-white border-gray-200 text-gray-500 hover:border-[#093E7A]/40"
                                             }`}
                                         >
                                             <span className="material-symbols-outlined text-[16px]">
-                                                {est === "ESTUDIANTE" ? "person" : est === "RETIRADO" ? "person_off" : "groups"}
+                                                {est === "ESTUDIANTE" ? "person" : est === "SIN MATRICULA" ? "pending" : est === "RETIRADO" ? "person_off" : "groups"}
                                             </span>
                                             <span>
-                                                {est === "ESTUDIANTE" ? "Estudiantes" : est === "RETIRADO" ? "Retirados" : "Todos"}
+                                                {est === "ESTUDIANTE" ? "Estudiantes" : est === "SIN MATRICULA" ? "Sin matrícula" : est === "RETIRADO" ? "Retirados" : "Todos"}
                                             </span>
                                         </button>
                                     ))}
@@ -824,6 +944,16 @@ export default function GestionEstudiantesPage() {
                                     <tbody className="divide-y divide-[#f3f4f6]">
                                         {loading ? (
                                             <tr><td colSpan={vista === "postulantes" || vista === "estudiantes" ? 6 : 5} className="text-center py-10 text-gray-400 text-sm italic">Cargando registros...</td></tr>
+                                        ) : alumnos.length === 0 ? (
+                                            <tr><td colSpan={vista === "postulantes" || vista === "estudiantes" ? 6 : 5} className="text-center py-10 text-gray-400 text-sm italic">
+                                                {vista === "estudiantes" && filtroEstadoEstudiante === "ESTUDIANTE" && !busqueda.trim()
+                                                    ? "Ningún estudiante tiene pagada la matrícula del año. Los que terminaron el año están en «Sin matrícula»."
+                                                    : vista === "estudiantes" && filtroEstadoEstudiante === "SIN MATRICULA" && !busqueda.trim()
+                                                    ? "Nadie está sin matrícula. Los alumnos pasan aquí cuando termina el año académico."
+                                                    : vista === "estudiantes" && filtroEstadoEstudiante !== "TODOS"
+                                                    ? "No hay resultados en este filtro. Prueba en «Todos»."
+                                                    : "No hay registros."}
+                                            </td></tr>
                                         ) : (
                                             alumnos.map((alumno) => (
                                                 <tr key={alumno.id_alumno} className="hover:bg-[#fcfafa] transition-colors">
@@ -836,7 +966,11 @@ export default function GestionEstudiantesPage() {
                                                         </div>
                                                     </td>
                                                     <td className="px-6 py-4 text-sm text-[#4b5563]">
-                                                        {alumno.grado_ingreso?.nombre || "No definido"}
+                                                        {/* El de su última matrícula; sin ella, el de ingreso. */}
+                                                        {nombreGrado(alumno.grado_actual ?? alumno.grado_ingreso)}
+                                                        {alumno.grado_actual && alumno.anio_grado_actual && (
+                                                            <div className="text-[10px] text-gray-500 whitespace-nowrap">Matrícula {alumno.anio_grado_actual}</div>
+                                                        )}
                                                     </td>
                                                     {vista === "postulantes" && (
                                                         <td className="px-6 py-4">
@@ -935,7 +1069,9 @@ export default function GestionEstudiantesPage() {
                                                                 <>
                                                                     <button
                                                                         onClick={() => ejecutarDecision(alumno.id_alumno, true)}
-                                                                        className="px-3 py-1 bg-green-600 text-white rounded text-xs font-bold hover:bg-green-700 transition-colors"
+                                                                        disabled={decidiendo || anioAdmision === null}
+                                                                        title={anioAdmision === null ? "No hay ningún año con las inscripciones abiertas" : anioAdmision ? `Admitir e inscribir en ${anioAdmision}` : undefined}
+                                                                        className="px-3 py-1 bg-green-600 text-white rounded text-xs font-bold hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                                                     >ADMITIR</button>
                                                                     <button
                                                                         onClick={() => setModalRechazo({ abierto: true, id: alumno.id_alumno, nombre: `${alumno.nombres} ${alumno.apellidos}` })}
@@ -964,7 +1100,7 @@ export default function GestionEstudiantesPage() {
                 alumnoInicial={renovacionManual.alumno}
                 puedeEditar={puedeRenov.editar}
                 onCerrar={() => setRenovacionManual({ abierto: false, alumno: null })}
-                onRenovado={() => { if (vista === "renovaciones") cargarRenovaciones(); }}
+                onRenovado={() => { if (vista === "renovaciones") cargarRenovaciones(); else cargarDatos(); }}
             />
             <ModalEditarEstudiante
                 alumno={alumnoEditando}
@@ -992,11 +1128,50 @@ export default function GestionEstudiantesPage() {
 
                             {modalDecision.aprobar ? (
                                 <div className="bg-green-50 border border-green-100 rounded-xl p-3 mb-4 text-xs text-green-800 leading-relaxed">
-                                    Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> con la sección de su año anterior si hay cupo, y se le generará el <b>cobro de matrícula</b> de ese año (al pagarlo se crean sus pensiones). Si no tiene sección, asígnala en <b>Asignar Estudiante</b>.
+                                    Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> con la sección de su año anterior si hay cupo. {modalDecision.solicitud.pagos?.exoneracion >= 100
+                                        ? <>Está <b>exonerado al 100 %</b>: no se le generará ningún cobro y quedará como ESTUDIANTE.</>
+                                        : <>Se le generará el <b>cobro de matrícula</b> de ese año{modalDecision.solicitud.pagos?.exoneracion > 0 && <> con <b>{modalDecision.solicitud.pagos.exoneracion} % de descuento</b></>}; al pagarlo será ESTUDIANTE y se crearán sus pensiones.</>} Si no tiene sección, asígnala en <b>Asignar Estudiante</b>.
                                 </div>
                             ) : (
                                 <div className="bg-red-50 border border-red-100 rounded-xl p-3 mb-4 text-xs text-red-700 leading-relaxed">
                                     La solicitud quedará marcada como rechazada y el alumno verá tu respuesta.
+                                </div>
+                            )}
+
+                            {modalDecision.aprobar && modalDecision.solicitud.pagos?.error && (
+                                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 mb-4 text-xs text-gray-700 leading-relaxed">
+                                    No se pudieron revisar los pagos del alumno. Se revisarán al aprobar: si le falta alguno, se te pedirá confirmar.
+                                </div>
+                            )}
+                            {modalDecision.aprobar && modalDecision.solicitud.pagos?.aviso_pension && (
+                                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900 leading-relaxed">
+                                    {modalDecision.solicitud.pagos.aviso_pension}
+                                </div>
+                            )}
+                            {faltaPagarRenov && (
+                                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900">
+                                    <p className="font-bold mb-2">
+                                        Le falta{modalDecision.solicitud.pagos.cantidad !== 1 ? "n" : ""} {modalDecision.solicitud.pagos.cantidad} pago{modalDecision.solicitud.pagos.cantidad !== 1 ? "s" : ""} por {solesRenov(modalDecision.solicitud.pagos.total)}
+                                    </p>
+                                    <ul className="max-h-36 overflow-y-auto divide-y divide-amber-100 bg-white/70 rounded-lg border border-amber-100">
+                                        {(modalDecision.solicitud.pagos.cargos || []).map((c: any) => (
+                                            <li key={c.id_pago} className="flex justify-between gap-3 px-3 py-1.5">
+                                                <span className="min-w-0 break-words">
+                                                    {c.concepto}{c.vencido && <b className="text-red-600"> · vencido</b>}
+                                                </span>
+                                                <span className="font-bold shrink-0">{solesRenov(c.monto)}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <label className="flex items-start gap-2 mt-3 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={confirmaDeudaRenov}
+                                            onChange={(e) => setConfirmaDeudaRenov(e.target.checked)}
+                                            className="mt-0.5 accent-[#701C32]"
+                                        />
+                                        <span>Aprobar la renovación aunque le falten estos pagos.</span>
+                                    </label>
                                 </div>
                             )}
 
@@ -1018,7 +1193,7 @@ export default function GestionEstudiantesPage() {
                                     Cancelar
                                 </button>
                                 <button
-                                    disabled={procesando || (!modalDecision.aprobar && !respuestaAdmin.trim())}
+                                    disabled={procesando || (!modalDecision.aprobar && !respuestaAdmin.trim()) || (faltaPagarRenov && !confirmaDeudaRenov)}
                                     onClick={decidirRenovacion}
                                     className={`flex-1 px-4 py-2.5 text-sm font-bold text-white rounded-lg disabled:opacity-50 flex items-center justify-center gap-2 ${modalDecision.aprobar ? "bg-green-600 hover:bg-green-700" : "bg-red-600 hover:bg-red-700"}`}
                                 >
@@ -1133,7 +1308,7 @@ export default function GestionEstudiantesPage() {
                                     </div>
                                     {modalInfo.datos.alumno.estado_ingreso === "POSTULANTE" && puedePost.editar && (
                                         <div className="space-y-3 mt-4">
-                                            <button onClick={() => ejecutarDecision(modalInfo.datos.alumno.id_alumno, true)} className="w-full py-4 bg-emerald-600 text-white rounded-xl font-black text-sm shadow-lg hover:bg-emerald-700 transition-all flex items-center justify-center gap-2">
+                                            <button onClick={() => ejecutarDecision(modalInfo.datos.alumno.id_alumno, true)} disabled={decidiendo || anioAdmision === null} className="disabled:opacity-50 disabled:cursor-not-allowed w-full py-4 bg-emerald-600 text-white rounded-xl font-black text-sm shadow-lg hover:bg-emerald-700 transition-all flex items-center justify-center gap-2">
                                                 <span className="material-symbols-outlined text-lg">check_circle</span> ADMITIR
                                             </button>
                                             <button onClick={() => setModalRechazo({ abierto: true, id: modalInfo.datos.alumno.id_alumno, nombre: modalInfo.datos.alumno.nombres })} className="w-full py-4 bg-white border-2 border-red-50 text-red-500 rounded-xl font-black text-sm hover:bg-red-50 transition-all">

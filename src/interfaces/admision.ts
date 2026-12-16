@@ -6,9 +6,11 @@ export interface AlumnoBase {
   grado_ingreso?: {
     id_grado: number;
     nombre: string;
+    /** "PRIMARIA" / "SECUNDARIA" */
+    nivel?: string | null;
   };
   seccion?: string;
-  estado_ingreso: "POSTULANTE" | "ADMITIDO" | "ESTUDIANTE" | "RETIRADO"| "RECHAZADO";
+  estado_ingreso: "POSTULANTE" | "ADMITIDO" | "ESTUDIANTE" | "SIN MATRICULA" | "RETIRADO" | "RECHAZADO";
   motivo_rechazo?: string;
   // Campos que ya devuelve /alumnos/ (AlumnoResponse) y usa la edición
   id_usuario?: number | null;
@@ -25,6 +27,13 @@ export interface AlumnoBase {
     concepto: string;
     vencido: boolean;
   }[];
+  /** Grado y año de su matrícula más reciente (solo la lista de estudiantes). */
+  grado_actual?: AlumnoBase["grado_ingreso"] | null;
+  anio_grado_actual?: string | null;
+  /** Solo los SIN MATRICULA: año en el que ya están inscritos (renovaron). */
+  anio_inscrito?: string | null;
+  /** % de exoneración de pagos (0 = ninguna). */
+  exoneracion_pago?: number;
   usuario?: {
     activo: boolean;
     username?: string | null;

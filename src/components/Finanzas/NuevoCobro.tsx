@@ -282,11 +282,14 @@ export function NuevoCobro({ abierto, onCerrar, onCreado, tiposPago, puedeMarcar
         setError(await leerError(res, "No se pudo registrar el cobro. Inténtalo de nuevo."));
         return;
       }
-      toast.success(esPagado ? "Pago registrado en caja" : "Deuda creada", {
+      // El servidor dice qué arrastró el cobro (las pensiones de una matrícula,
+      // o por qué no se pudieron crear).
+      const guardado = await res.json().catch(() => null);
+      const avisar = guardado?.aviso ? toast.warning : toast.success;
+      avisar(esPagado ? "Pago registrado en caja" : "Deuda creada", {
+        ...(guardado?.aviso ? { duration: 20000 } : {}),
         description: esPagado
-          ? tipoElegido?.categoria === "MATRICULA"
-            ? `${alumno!.nombre}: S/ ${total.toFixed(2)}. Se generaron sus pensiones del año.`
-            : `${alumno!.nombre}: S/ ${total.toFixed(2)}.`
+          ? `${alumno!.nombre}: S/ ${total.toFixed(2)}. ${String(guardado?.mensaje ?? "").replace(/^Pago confirmado\.\s*/, "")}`.trim()
           : `${alumno!.nombre}: S/ ${total.toFixed(2)}, vence el ${aFechaLegible(form.fecha_vencimiento)}. Saldrá en el próximo archivo del BCP.`,
       });
       const fechaDelCobro = esPagado ? form.fecha_pago || hoy : form.fecha_vencimiento;

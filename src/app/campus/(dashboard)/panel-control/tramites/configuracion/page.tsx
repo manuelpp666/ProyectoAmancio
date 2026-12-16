@@ -108,6 +108,10 @@ export default function GestionFinancieraPage() {
   // Estados para editar/eliminar pago
   const [isEditPagoOpen, setIsEditPagoOpen] = useState(false);
   const [currentPagoId, setCurrentPagoId] = useState<number | null>(null);
+  const [guardandoEditPago, setGuardandoEditPago] = useState(false);
+  const guardandoEditPagoRef = useRef(false);
+  // Cómo estaba el pago al abrirlo: para avisar de que ponerlo en PAGADO es cobrarlo.
+  const [editPagoCobrado, setEditPagoCobrado] = useState(false);
   // monto y mora admiten la cadena vacía: así se puede borrar el importe entero
   // para reescribirlo, en vez de pelearse con un 0 que vuelve solo.
   const [editPagoData, setEditPagoData] = useState({ concepto: "", monto: 0 as CampoNumero, mora: 0 as CampoNumero, fecha_vencimiento: "", estado: "PENDIENTE" });
@@ -130,6 +134,21 @@ export default function GestionFinancieraPage() {
   const [filtroMes, setFiltroMes] = useState("TODOS");
   const [anioFiltro, setAnioFiltro] = useState<CampoNumero>(new Date().getFullYear());
 
+  /**
+   * Resultado de cobrar una cuota, con lo que dice el servidor. Antes salía
+   * siempre «procesos ejecutados», aunque la matrícula no hubiera podido crear
+   * sus pensiones. Si las creó, son de otro año: se ofrece ir a verlas.
+   */
+  const avisarCobro = (titulo: string, datos: { texto?: string | null; aviso?: boolean; anio?: string | null }) => {
+    const anioCargos = Number(String(datos.anio ?? "").slice(0, 4));
+    const verAnio = anioCargos && anioCargos !== anioFiltro
+      ? { action: { label: `Ver ${anioCargos}`, onClick: () => { setAnioFiltro(anioCargos); setFiltroMes("TODOS"); setFiltroEstado("TODOS"); setFiltroTipoPago("TODOS"); } } }
+      : {};
+    const description = (datos.texto ?? "").replace(/^Pago confirmado\.\s*/, "") || undefined;
+    if (datos.aviso) toast.warning(titulo, { description, duration: 20000 });
+    else toast.success(titulo, { description, ...verAnio, ...("action" in verAnio ? { duration: 10000 } : {}) });
+  };
+
   // 2. Esta función es la que realmente llama a la API (se pasa al onConfirm del modal)
   const ejecutarConfirmacionManual = async () => {
     if (!pagoAConfirmar) return;
@@ -140,7 +159,8 @@ export default function GestionFinancieraPage() {
       });
 
       if (res.ok) {
-        toast.success("Pago confirmado y procesos ejecutados");
+        const datos = await res.json().catch(() => null);
+        avisarCobro("Pago confirmado", { texto: datos?.message, aviso: datos?.aviso, anio: datos?.anio_cargos });
         fetchPagos(); // Recargar la tabla
       } else {
         // El servidor dice por qué (ya cobrado, anulado, base caída…).
@@ -463,11 +483,15 @@ export default function GestionFinancieraPage() {
       estado: p.estado
     });
     setCurrentPagoId(p.id_pago);
+    setEditPagoCobrado(p.estado === "PAGADO" && Boolean(p.fecha_pago));
     setIsEditPagoOpen(true);
   };
 
   const handleEditPago = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (guardandoEditPagoRef.current) return; // doble clic
+    guardandoEditPagoRef.current = true;
+    setGuardandoEditPago(true);
     try {
       const res = await apiFetch(`/finance/pagos/${currentPagoId}`, {
         method: "PUT",
@@ -479,9 +503,23 @@ export default function GestionFinancieraPage() {
           monto_total: aNumero(editPagoData.monto) + aNumero(editPagoData.mora),
         })
       });
-      if (res.ok) { toast.success("Pago actualizado"); setIsEditPagoOpen(false); fetchPagos(); }
-      else toast.error("Error al actualizar el pago");
-    } catch { toast.error("Error de conexión"); }
+      if (res.ok) {
+        const datos = await res.json().catch(() => null);
+        avisarCobro(datos?.mensaje ? "Pago actualizado y cobrado" : "Pago actualizado",
+          { texto: datos?.mensaje, aviso: datos?.aviso, anio: datos?.anio_cargos });
+        setIsEditPagoOpen(false);
+        fetchPagos();
+      } else {
+        toast.error("No se pudo actualizar el pago", {
+          description: await mensajeDeError(res, `El servidor respondió ${res.status}`),
+        });
+      }
+    } catch {
+      toast.error("No se pudo conectar con el servidor. No se guardó nada.");
+    } finally {
+      guardandoEditPagoRef.current = false;
+      setGuardandoEditPago(false);
+    }
   };
 
   const handleDeletePago = async (id: number) => {
@@ -1305,9 +1343,15 @@ export default function GestionFinancieraPage() {
               <div className="bg-gray-50 rounded-lg px-4 py-2 text-sm text-gray-600 border">
                 Total: <span className="font-black text-[#093E7A]">S/ {(aNumero(editPagoData.monto) + aNumero(editPagoData.mora)).toFixed(2)}</span>
               </div>
+              {editPagoData.estado === "PAGADO" && !editPagoCobrado && (
+                <p className="flex items-start gap-2 bg-[#FFF1E3] border border-[#701C32]/20 text-[#701C32] rounded-lg px-3 py-2.5 text-xs leading-relaxed">
+                  <span className="material-symbols-outlined text-base shrink-0">info</span>
+                  <span>Al guardar quedará <b>cobrado en caja con fecha de hoy</b>. Si es una matrícula, se crearán las pensiones y módulos de su año.</span>
+                </p>
+              )}
               <div className="flex gap-3 pt-2">
-                <button type="button" onClick={() => setIsEditPagoOpen(false)} className="flex-1 py-2.5 bg-gray-100 text-gray-600 font-bold rounded-xl hover:bg-gray-200">Cancelar</button>
-                <button type="submit" className="flex-1 py-2.5 bg-[#093E7A] text-white font-bold rounded-xl hover:bg-[#072d5a]">Guardar Cambios</button>
+                <button type="button" disabled={guardandoEditPago} onClick={() => setIsEditPagoOpen(false)} className="flex-1 py-2.5 bg-gray-100 text-gray-600 font-bold rounded-xl hover:bg-gray-200">Cancelar</button>
+                <button type="submit" disabled={guardandoEditPago} className="flex-1 py-2.5 bg-[#093E7A] text-white font-bold rounded-xl hover:bg-[#072d5a] disabled:opacity-60">{guardandoEditPago ? "Guardando…" : "Guardar Cambios"}</button>
               </div>
             </form>
           </div>

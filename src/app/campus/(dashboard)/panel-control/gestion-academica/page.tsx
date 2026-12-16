@@ -16,6 +16,8 @@ interface ResumenCierre {
   id_anio_escolar: string;
   fecha_cierre: string | null;
   docentes: number;
+  /** Alumnos que el cierre pasó a SIN MATRICULA. */
+  alumnos?: number;
   evaluaciones: number;
   desaprobados: number;
   recuperados: number;
@@ -36,6 +38,7 @@ const mensajeReapertura = (r: ResumenCierre): string => {
     `• Se reactivarán ${n(r.docentes)} docente(s).`,
     `• Se anulará la evaluación de fin de año de ${n(r.evaluaciones)} alumno(s) y ${n(r.desaprobados)} curso(s) desaprobado(s).`,
   ];
+  if (n(r.alumnos)) lineas.push(`• ${n(r.alumnos)} alumno(s) volverán de SIN MATRÍCULA a ESTUDIANTE.`);
   if (n(r.recuperados)) lineas.push(`• ${n(r.recuperados)} curso(s) dejarán de figurar como recuperados en verano.`);
   if (n(r.correos)) {
     lineas.push("", `Los ${n(r.correos)} correo(s) que ya recibieron los apoderados no se pueden recuperar.`);
@@ -420,7 +423,7 @@ export default function GestionAcademicaPage() {
         const rev = data?.cierre_revertido;
         if (rev) {
           toast.success(
-            `Año reabierto: ${rev.docentes} docente(s) reactivado(s) y ${rev.evaluaciones} evaluación(es) de fin de año anulada(s).`
+            `Año reabierto: ${rev.docentes} docente(s) reactivado(s), ${rev.alumnos ?? 0} alumno(s) de vuelta a ESTUDIANTE y ${rev.evaluaciones} evaluación(es) de fin de año anulada(s).`
           );
         } else {
           toast.success("Fechas del año académico actualizadas");
