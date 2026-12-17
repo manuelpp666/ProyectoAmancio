@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import {
   UserPlus, Edit, ShieldCheck, BookOpen, Briefcase, HeartHandshake, Power, PowerOff, X, Search,
-  LayoutDashboard, Users, UserCog, ClipboardList, GraduationCap, Globe, Bot, MessageSquare, KeyRound, Bell,
+  LayoutDashboard, Users, UserCog, ClipboardList, GraduationCap, Globe, Bot, MessageSquare, KeyRound, Bell, FileSpreadsheet,
 } from "lucide-react";
 import { Personal } from "@/src/interfaces/personal";
 import { TipoPersonal } from "@/src/interfaces/personal";
@@ -622,6 +622,7 @@ const ICONO_APARTADO: Record<string, any> = {
   gestion_estudiantes: Users,
   gestion_personal: UserCog,
   tramites_finanzas: ClipboardList,
+  reportes: FileSpreadsheet,
   academico: GraduationCap,
   contenido_web: Globe,
   chatbot: Bot,

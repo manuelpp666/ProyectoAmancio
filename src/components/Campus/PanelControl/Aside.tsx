@@ -13,7 +13,8 @@ import {
   UserCog,
   MessageSquare,
   ShieldCheck,
-  Bell
+  Bell,
+  FileSpreadsheet
 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { usePermisos } from "@/src/hooks/usePermisos";
@@ -21,7 +22,7 @@ import { usePermisos } from "@/src/hooks/usePermisos";
 const BASE = "/campus/panel-control";
 
 /**
- * Subapartados de los dos módulos que se recorren por el menú y no por
+ * Subapartados de los módulos que se recorren por el menú y no por
  * pestañas: cada uno es una pantalla propia con su propia ruta.
  *
  * `permiso` es la clave del catálogo de permisos (config/permisos.ts), así que
@@ -46,6 +47,11 @@ const SUB_ACADEMICO: Subapartado[] = [
   { permiso: "cursos", label: "Gestión de Cursos", href: `${BASE}/gestion-academica/gestion-cursos` },
 ];
 
+const SUB_REPORTES: Subapartado[] = [
+  { permiso: "deudores", label: "Lista de Deudores", href: `${BASE}/reportes/deudores` },
+  { permiso: "matriculados", label: "Estudiantes Matriculados", href: `${BASE}/reportes/matriculados` },
+];
+
 const SUB_CONTENIDO: Subapartado[] = [
   { permiso: "info_general", label: "Editor Web", href: `${BASE}/pagina-web`, exacto: true },
   { permiso: "noticias", label: "Gestión de Noticias", href: `${BASE}/pagina-web/noticias-web` },
@@ -68,19 +74,23 @@ export function AsidePanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =
 
   const subsAcademico = visibles("academico", SUB_ACADEMICO);
   const subsContenido = visibles("contenido_web", SUB_CONTENIDO);
+  const subsReportes = visibles("reportes", SUB_REPORTES);
 
   const enAcademico = enRuta(`${BASE}/gestion-academica`);
   const enContenido = enRuta(`${BASE}/pagina-web`);
+  const enReportes = enRuta(`${BASE}/reportes`);
 
   // Cada desplegable arranca abierto si se está dentro de él.
   const [academicoAbierto, setAcademicoAbierto] = useState(enAcademico);
   const [contenidoAbierto, setContenidoAbierto] = useState(enContenido);
+  const [reportesAbierto, setReportesAbierto] = useState(enReportes);
 
-  // Al cambiar de pantalla se abre el del apartado actual y se cierra el otro,
+  // Al cambiar de pantalla se abre el del apartado actual y se cierran los otros,
   // igual que en el panel del alumno.
   useEffect(() => {
     setAcademicoAbierto(enAcademico);
     setContenidoAbierto(enContenido);
+    setReportesAbierto(enReportes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
@@ -143,6 +153,20 @@ export function AsidePanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =
               label="Trámites y Finanzas"
               active={enRuta(`${BASE}/tramites`)}
               onClick={onClose}
+            />
+          )}
+
+          {/* Reportes: cada uno es su propia pantalla */}
+          {subsReportes.length > 0 && (
+            <SidebarGrupo
+              icon={<FileSpreadsheet size={20} />}
+              label="Reportes"
+              abierto={reportesAbierto}
+              dentro={enReportes}
+              onToggle={() => setReportesAbierto((v) => !v)}
+              items={subsReportes}
+              enRuta={enRuta}
+              onNavegar={onClose}
             />
           )}
 

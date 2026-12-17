@@ -121,6 +121,15 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
   },
 
   {
+    id: "reportes",
+    label: "Reportes",
+    hijos: [
+      { id: "deudores", label: "Lista de Deudores" },
+      { id: "matriculados", label: "Estudiantes Matriculados" },
+    ],
+  },
+
+  {
     id: "academico",
     label: "Cursos y Materias",
     hijos: [
@@ -172,6 +181,40 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
 ];
 
 export type Permisos = Record<string, unknown>;
+
+/**
+ * Pestañas nuevas que enseñan lo que antes estaba en otra. A quien nunca se le
+ * configuraron se le da lo que tenía en la de origen, y no «permitido» sin más:
+ * si no, quien no podía ver las deudas las vería al estrenar Reportes.
+ * Espejo de HEREDADOS en app/core/util/permisos.py.
+ */
+const HEREDADOS: Record<string, Record<string, [string, string]>> = {
+  reportes: {
+    deudores: ["tramites_finanzas", "conciliacion"],
+    matriculados: ["gestion_estudiantes", "estudiantes"],
+  },
+};
+
+/** Los permisos guardados, con las pestañas heredadas que falten ya decididas. */
+const conHeredados = (obj: Permisos): Permisos => {
+  if (obj.all === true) return obj;
+  let salida = obj;
+  for (const [modulo, pestanas] of Object.entries(HEREDADOS)) {
+    const rama = obj[modulo];
+    if (typeof rama === "boolean") continue;
+    const guardada = (rama && typeof rama === "object" ? rama : {}) as Permisos;
+    const faltan = Object.entries(pestanas).filter(([p]) => guardada[p] === undefined);
+    if (!faltan.length) continue;
+    salida = {
+      ...salida,
+      [modulo]: {
+        ...guardada,
+        ...Object.fromEntries(faltan.map(([p, origen]) => [p, tieneAcceso(obj, ...origen)])),
+      },
+    };
+  }
+  return salida;
+};
 
 const esAccion = (clave: string): clave is Accion => (ACCIONES as string[]).includes(clave);
 
@@ -227,7 +270,7 @@ export const tieneAcceso = (permisos: unknown, ...ruta: string[]): boolean => {
   if (!obj) return false;
   if (obj.all === true) return true; // super administrador
 
-  let actual: unknown = obj;
+  let actual: unknown = ruta[0] in HEREDADOS ? conHeredados(obj) : obj;
   for (const clave of ruta) {
     if (typeof actual === "boolean") return actual; // rama cortada más arriba
     if (!actual || typeof actual !== "object") return false;
@@ -282,7 +325,8 @@ export const normalizar = (
   permisos: unknown,
   nodos: NodoPermiso[] = CATALOGO_PERMISOS
 ): Permisos => {
-  const obj = comoObjeto(permisos) ?? {};
+  const guardados = comoObjeto(permisos) ?? {};
+  const obj = nodos === CATALOGO_PERMISOS ? conHeredados(guardados) : guardados;
   const todo = obj.all === true;
   const salida: Permisos = {};
 

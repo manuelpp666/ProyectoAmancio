@@ -825,28 +825,6 @@ export function ConciliacionBCP() {
         </p>
       </Bloque>
 
-      {/* ------------------------------------------ 6. reporte de deudores */}
-      <Bloque numero={6} titulo="Lista de deudores"
-              descripcion="Quién debe, cuánto y desde cuándo. Es el reporte que antes se sacaba a mano del Excel de macros.">
-        <button type="button" onClick={() => descargar("/finance/crep/deudores.xlsx")}
-                className="px-4 py-2.5 bg-[#701C32] text-white rounded-lg font-bold text-sm hover:bg-[#5a1628] flex items-center gap-2">
-          <span className="material-symbols-outlined text-lg">group</span>
-          Descargar deudores (.xlsx)
-        </button>
-        <div className="text-[11px] text-gray-500 mt-3 leading-relaxed space-y-1">
-          <p>El archivo trae varias hojas:</p>
-          <p>· <b>Resumen</b> — cuánto debe cada sección, para ver dónde está el grueso.</p>
-          <p>· <b>Deudores</b> — un alumno por fila, con su total y sus días de atraso.</p>
-          <p>· <b>Detalle por cuota</b> — una cuota por fila, para cuadrar importe a importe.</p>
-          <p>· <b>Una hoja por sección</b> — con su total al pie, lista para pasársela al tutor.</p>
-          <p>· <b>Deuda anterior</b> — retirados y trasladados, que ya no tienen sección.</p>
-          <p className="text-gray-400 pt-1">
-            La sección es la de la matrícula de este año, no la que tenía cuando se
-            generó la cuota: el que reclama es el tutor de ahora.
-          </p>
-        </div>
-      </Bloque>
-
       {/* ------------------------------------------------ historial */}
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b bg-gray-50">
