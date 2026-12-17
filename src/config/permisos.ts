@@ -64,7 +64,16 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
       // Agregar = registrar o reincorporar; eliminar = retirar del colegio.
       { id: "estudiantes", label: "Estudiantes", acciones: TODAS },
       { id: "postulantes", label: "Solicitudes de Admisión", acciones: ["editar"] },
-      { id: "renovaciones", label: "Renovaciones de Matrícula", acciones: ["editar"] },
+      {
+        id: "renovaciones",
+        label: "Renovaciones de Matrícula",
+        acciones: ["editar", "eliminar"],
+        nombresAcciones: { editar: "Confirmar renovaciones", eliminar: "Deshacer renovaciones" },
+        ayudaAcciones: {
+          editar: "Aprobar o rechazar las solicitudes de renovación y renovar matrículas a mano.",
+          eliminar: "Anular una renovación ya aprobada: borra la matrícula del año siguiente y su cobro sin pagar.",
+        },
+      },
       { id: "verano", label: "Inscripciones de Verano", acciones: ["editar"] },
       {
         id: "notas",
@@ -195,10 +204,41 @@ const HEREDADOS: Record<string, Record<string, [string, string]>> = {
   },
 };
 
-/** Los permisos guardados, con las pestañas heredadas que falten ya decididas. */
-const conHeredados = (obj: Permisos): Permisos => {
+/**
+ * Acciones nuevas en una pestaña que ya existía: a quien ya la tenía
+ * configurada se le da lo mismo que en otra acción suya que se le parece, y no
+ * «permitido» sin más. Espejo de ACCIONES_HEREDADAS en app/core/util/permisos.py.
+ */
+const ACCIONES_HEREDADAS: [string, string, Accion, Accion][] = [
+  // «Deshacer renovaciones» empieza como «Confirmar renovaciones».
+  ["gestion_estudiantes", "renovaciones", "eliminar", "editar"],
+];
+
+/** Los permisos guardados, con las acciones heredadas que falten ya decididas. No usa tieneAcceso. */
+const conAccionesHeredadas = (obj: Permisos): Permisos => {
   if (obj.all === true) return obj;
   let salida = obj;
+  for (const [modulo, pestana, accion, origen] of ACCIONES_HEREDADAS) {
+    const rama = salida[modulo];
+    if (!rama || typeof rama !== "object") continue;
+    const guardada = (rama as Permisos)[pestana];
+    if (!guardada || typeof guardada !== "object" || (guardada as Permisos)[accion] !== undefined) continue;
+    const valor = (guardada as Permisos)[origen];
+    salida = {
+      ...salida,
+      [modulo]: {
+        ...(rama as Permisos),
+        [pestana]: { ...(guardada as Permisos), [accion]: valor === undefined ? true : valor === true },
+      },
+    };
+  }
+  return salida;
+};
+
+/** Los permisos guardados, con las pestañas y acciones heredadas que falten ya decididas. */
+const conHeredados = (obj: Permisos): Permisos => {
+  if (obj.all === true) return obj;
+  let salida = conAccionesHeredadas(obj);
   for (const [modulo, pestanas] of Object.entries(HEREDADOS)) {
     const rama = obj[modulo];
     if (typeof rama === "boolean") continue;
@@ -270,7 +310,9 @@ export const tieneAcceso = (permisos: unknown, ...ruta: string[]): boolean => {
   if (!obj) return false;
   if (obj.all === true) return true; // super administrador
 
-  let actual: unknown = ruta[0] in HEREDADOS ? conHeredados(obj) : obj;
+  // conHeredados pregunta por las pestañas de origen con esta misma función:
+  // solo se usa en las que heredan, para no entrar en bucle.
+  let actual: unknown = ruta[0] in HEREDADOS ? conHeredados(obj) : conAccionesHeredadas(obj);
   for (const clave of ruta) {
     if (typeof actual === "boolean") return actual; // rama cortada más arriba
     if (!actual || typeof actual !== "object") return false;

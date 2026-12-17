@@ -13,6 +13,7 @@ import { NotasFinales } from "@/src/components/Campus/PanelControl/NotasFinales"
 import { CatalogoFaltas } from "@/src/components/Campus/PanelControl/CatalogoFaltas";
 import { ReporteAsistencia } from "@/src/components/Campus/ReporteAsistencia";
 import { RenovacionManual, type AlumnoParaRenovar } from "@/src/components/Campus/PanelControl/RenovacionManual";
+import { DeshacerRenovacion, type SolicitudParaDeshacer } from "@/src/components/Campus/PanelControl/DeshacerRenovacion";
 
 // Pestañas del apartado. Los `id` coinciden con el catálogo de permisos.
 const PESTANAS_ESTUDIANTES = [
@@ -227,6 +228,8 @@ export default function GestionEstudiantesPage() {
     const [procesando, setProcesando] = useState(false);
     // El administrador confirma que aprueba aunque al alumno le falten pagos.
     const [confirmaDeudaRenov, setConfirmaDeudaRenov] = useState(false);
+    // Renovación aprobada que se va a deshacer (null = ventana cerrada)
+    const [porDeshacer, setPorDeshacer] = useState<SolicitudParaDeshacer | null>(null);
 
     // --- Modal de Retiro de Estudiante ---
     const [modalRetiro, setModalRetiro] = useState<{ abierto: boolean; alumno: AlumnoBase | null }>({
@@ -795,6 +798,16 @@ export default function GestionEstudiantesPage() {
                                                                             className="px-3 py-1 bg-red-100 text-red-600 rounded text-xs font-bold hover:bg-red-200 transition-colors"
                                                                         >RECHAZAR</button>
                                                                     </div>
+                                                                ) : sol.estado === "APROBADA" && puedeRenov.eliminar ? (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setPorDeshacer(sol)}
+                                                                        title="Anular esta renovación: borra su matrícula del año siguiente y su cobro sin pagar"
+                                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded text-xs font-bold border border-[#701C32]/30 text-[#701C32] hover:bg-[#FFF1E3] transition-colors"
+                                                                    >
+                                                                        <span className="material-symbols-outlined text-[16px]">undo</span>
+                                                                        DESHACER
+                                                                    </button>
                                                                 ) : (
                                                                     <span className="text-xs text-gray-400 italic">Resuelta</span>
                                                                 )}
@@ -1101,6 +1114,11 @@ export default function GestionEstudiantesPage() {
                 puedeEditar={puedeRenov.editar}
                 onCerrar={() => setRenovacionManual({ abierto: false, alumno: null })}
                 onRenovado={() => { if (vista === "renovaciones") cargarRenovaciones(); else cargarDatos(); }}
+            />
+            <DeshacerRenovacion
+                solicitud={porDeshacer}
+                onCerrar={() => setPorDeshacer(null)}
+                onDeshecha={cargarRenovaciones}
             />
             <ModalEditarEstudiante
                 alumno={alumnoEditando}
