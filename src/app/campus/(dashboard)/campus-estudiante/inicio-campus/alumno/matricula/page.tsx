@@ -516,6 +516,7 @@ export default function MatriculaPage() {
                     </span>{" "}
                     Para inscribirte al año regular necesitas tener pagado todo el año
                     {info.anio_pagos ? ` ${info.anio_pagos}` : ""}, hasta diciembre, aunque la cuota todavía no haya vencido.
+                    Solo cuentan los pagos que tienes en tu cuenta.
                   </p>
                   <ul className="mt-3 bg-white/80 rounded-lg border border-black/5 divide-y divide-black/5 max-h-56 overflow-y-auto">
                     {porPagar.map((p) => (

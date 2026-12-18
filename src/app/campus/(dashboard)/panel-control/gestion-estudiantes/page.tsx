@@ -297,7 +297,7 @@ export default function GestionEstudiantesPage() {
     // --- Renovaciones de matrícula ---
     // Renovación manual: desde la pestaña Renovaciones (alumno por buscar) o
     // desde una fila de Estudiantes (alumno ya elegido).
-    const [renovacionManual, setRenovacionManual] = useState<{ abierto: boolean; alumno: AlumnoParaRenovar | null }>({
+    const [renovacionManual, setRenovacionManual] = useState<{ abierto: boolean; alumno: AlumnoParaRenovar | null; anio?: string }>({
         abierto: false, alumno: null,
     });
     const [renovaciones, setRenovaciones] = useState<any[]>([]);
@@ -308,7 +308,6 @@ export default function GestionEstudiantesPage() {
     const [respuestaAdmin, setRespuestaAdmin] = useState("");
     const [procesando, setProcesando] = useState(false);
     // El administrador confirma que aprueba aunque al alumno le falten pagos.
-    const [confirmaDeudaRenov, setConfirmaDeudaRenov] = useState(false);
     // Renovación aprobada que se va a deshacer (null = ventana cerrada)
     const [porDeshacer, setPorDeshacer] = useState<SolicitudParaDeshacer | null>(null);
 
@@ -605,20 +604,18 @@ export default function GestionEstudiantesPage() {
                     body: JSON.stringify({
                         aprobado: modalDecision.aprobar,
                         respuesta_admin: respuestaAdmin || null,
-                        confirmar_deuda: modalDecision.aprobar && confirmaDeudaRenov,
                     })
                 }
             );
             if (res.status === 409) {
-                // Le faltan pagos y no se había confirmado (o cambiaron desde que
-                // se abrió la lista): se enseñan los de ahora y se pide confirmar.
+                // Le faltan pagos y no se sabía (cambiaron desde que se abrió la
+                // lista): se enseñan los de ahora. Con deuda solo se renueva a mano.
                 const detalle = (await res.clone().json().catch(() => null))?.detail;
-                if (detalle?.codigo === "DEUDA_POR_CONFIRMAR") {
+                if (detalle?.codigo === "DEUDA_SOLO_MANUAL") {
                     setModalDecision((prev) => prev.solicitud
                         ? { ...prev, solicitud: { ...prev.solicitud, pagos: detalle.pagos } }
                         : prev);
-                    setConfirmaDeudaRenov(false);
-                    toast.warning(detalle.mensaje || "Al alumno le faltan pagos. Confirma si igual quieres aprobar.");
+                    toast.warning(detalle.mensaje || "Al alumno le faltan pagos: solo se puede renovar manualmente.");
                     return;
                 }
             }
@@ -644,6 +641,19 @@ export default function GestionEstudiantesPage() {
     // Se está aprobando una solicitud de alguien a quien le faltan pagos del año.
     const pagosDecision = modalDecision.solicitud?.pagos;
     const faltaPagarRenov = modalDecision.aprobar && !!pagosDecision && !pagosDecision.error && !pagosDecision.completo;
+
+    // De la solicitud con deuda a la renovación manual, con el alumno y el año ya
+    // elegidos. Al renovarlo, su solicitud queda aprobada.
+    const renovarAManoSolicitud = () => {
+        const s = modalDecision.solicitud;
+        if (!s) return;
+        setModalDecision({ abierto: false, solicitud: null, aprobar: true });
+        setRenovacionManual({
+            abierto: true,
+            anio: s.anio_destino,
+            alumno: { id_alumno: s.id_alumno, nombres: s.alumno_nombres ?? "", apellidos: s.alumno_apellidos ?? "", dni: s.alumno_dni ?? "" },
+        });
+    };
 
     const badgeRenovacion = (estado: string) => {
         const map: any = {
@@ -809,7 +819,7 @@ export default function GestionEstudiantesPage() {
                                         </button>
                                     ))}
                                 </div>
-                                {puedeRenov.editar && (
+                                {puedeRenov.agregar && (
                                     <button
                                         type="button"
                                         onClick={() => setRenovacionManual({ abierto: true, alumno: null })}
@@ -882,11 +892,11 @@ export default function GestionEstudiantesPage() {
                                                                 ) : sol.estado === "PENDIENTE" ? (
                                                                     <div className="flex justify-end gap-2">
                                                                         <button
-                                                                            onClick={() => { setRespuestaAdmin(""); setConfirmaDeudaRenov(false); setModalDecision({ abierto: true, solicitud: sol, aprobar: true }); }}
+                                                                            onClick={() => { setRespuestaAdmin(""); setModalDecision({ abierto: true, solicitud: sol, aprobar: true }); }}
                                                                             className="px-3 py-1 bg-green-600 text-white rounded text-xs font-bold hover:bg-green-700 transition-colors"
                                                                         >APROBAR</button>
                                                                         <button
-                                                                            onClick={() => { setRespuestaAdmin(""); setConfirmaDeudaRenov(false); setModalDecision({ abierto: true, solicitud: sol, aprobar: false }); }}
+                                                                            onClick={() => { setRespuestaAdmin(""); setModalDecision({ abierto: true, solicitud: sol, aprobar: false }); }}
                                                                             className="px-3 py-1 bg-red-100 text-red-600 rounded text-xs font-bold hover:bg-red-200 transition-colors"
                                                                         >RECHAZAR</button>
                                                                     </div>
@@ -1154,7 +1164,7 @@ export default function GestionEstudiantesPage() {
                                                                     </button>
                                                                 ) : (
                                                                     <>
-                                                                    {puedeRenov.editar && (
+                                                                    {puedeRenov.agregar && (
                                                                         <button
                                                                             onClick={() => setRenovacionManual({
                                                                                 abierto: true,
@@ -1209,7 +1219,8 @@ export default function GestionEstudiantesPage() {
             <RenovacionManual
                 abierto={renovacionManual.abierto}
                 alumnoInicial={renovacionManual.alumno}
-                puedeEditar={puedeRenov.editar}
+                anioInicial={renovacionManual.anio}
+                puedeEditar={puedeRenov.agregar}
                 onCerrar={() => setRenovacionManual({ abierto: false, alumno: null })}
                 onRenovado={() => { if (vista === "renovaciones") cargarRenovaciones(); else cargarDatos(); }}
             />
@@ -1242,7 +1253,8 @@ export default function GestionEstudiantesPage() {
                                 {modalDecision.solicitud.grado_actual || "—"} → <b>{modalDecision.solicitud.grado_destino || "—"}</b> · Año {modalDecision.solicitud.anio_destino}
                             </p>
 
-                            {modalDecision.aprobar ? (
+                            {/* Con deuda no se puede aprobar: sobran lo que pasaría, el mensaje y el botón. */}
+                            {faltaPagarRenov ? null : modalDecision.aprobar ? (
                                 <div className="bg-green-50 border border-green-100 rounded-xl p-3 mb-4 text-xs text-green-800 leading-relaxed">
                                     Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> con la sección de su año anterior si hay cupo. {modalDecision.solicitud.pagos?.exoneracion >= 100
                                         ? <>Está <b>exonerado al 100 %</b>: no se le generará ningún cobro y quedará como ESTUDIANTE.</>
@@ -1256,7 +1268,7 @@ export default function GestionEstudiantesPage() {
 
                             {modalDecision.aprobar && modalDecision.solicitud.pagos?.error && (
                                 <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 mb-4 text-xs text-gray-700 leading-relaxed">
-                                    No se pudieron revisar los pagos del alumno. Se revisarán al aprobar: si le falta alguno, se te pedirá confirmar.
+                                    No se pudieron revisar los pagos del alumno. Se revisarán al aprobar: si le falta alguno, no se aprobará.
                                 </div>
                             )}
                             {modalDecision.aprobar && modalDecision.solicitud.pagos?.aviso_pension && (
@@ -1279,18 +1291,25 @@ export default function GestionEstudiantesPage() {
                                             </li>
                                         ))}
                                     </ul>
-                                    <label className="flex items-start gap-2 mt-3 cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            checked={confirmaDeudaRenov}
-                                            onChange={(e) => setConfirmaDeudaRenov(e.target.checked)}
-                                            className="mt-0.5 accent-[#701C32]"
-                                        />
-                                        <span>Aprobar la renovación aunque le falten estos pagos.</span>
-                                    </label>
+                                    <p className="mt-3 leading-relaxed">
+                                        Con deuda no se puede aprobar la solicitud: solo se acepta desde <b>Renovar manualmente</b>
+                                        {puedeRenov.con_deuda ? "." : ", con el permiso «Renovar con deuda»."}
+                                    </p>
+                                    {puedeRenov.con_deuda && (
+                                        <button
+                                            type="button"
+                                            disabled={procesando}
+                                            onClick={renovarAManoSolicitud}
+                                            className="mt-3 w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#701C32] text-white font-bold hover:bg-[#5a1628] transition-colors disabled:opacity-50"
+                                        >
+                                            <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                                            Renovar manualmente
+                                        </button>
+                                    )}
                                 </div>
                             )}
 
+                            {!faltaPagarRenov && <>
                             <label className="block text-xs font-bold text-gray-500 uppercase mb-1">
                                 {modalDecision.aprobar ? "Mensaje para el alumno (opcional)" : "Motivo del rechazo"}
                             </label>
@@ -1300,21 +1319,22 @@ export default function GestionEstudiantesPage() {
                                 className="w-full p-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#093E7A] outline-none transition-all text-sm min-h-[90px]"
                                 placeholder={modalDecision.aprobar ? "Ej: ¡Bienvenido nuevamente! Acércate a caja para el pago de matrícula." : "Ej: Tienes pensiones pendientes del año actual..."}
                             />
+                            </>}
 
                             <div className="flex gap-3 mt-6">
                                 <button
                                     onClick={() => setModalDecision({ abierto: false, solicitud: null, aprobar: true })}
                                     className="flex-1 px-4 py-2.5 text-sm font-bold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200"
                                 >
-                                    Cancelar
+                                    {faltaPagarRenov ? "Cerrar" : "Cancelar"}
                                 </button>
-                                <button
-                                    disabled={procesando || (!modalDecision.aprobar && !respuestaAdmin.trim()) || (faltaPagarRenov && !confirmaDeudaRenov)}
+                                {!faltaPagarRenov && <button
+                                    disabled={procesando || (!modalDecision.aprobar && !respuestaAdmin.trim())}
                                     onClick={decidirRenovacion}
                                     className={`flex-1 px-4 py-2.5 text-sm font-bold text-white rounded-lg disabled:opacity-50 flex items-center justify-center gap-2 ${modalDecision.aprobar ? "bg-green-600 hover:bg-green-700" : "bg-red-600 hover:bg-red-700"}`}
                                 >
                                     {procesando ? "Procesando..." : modalDecision.aprobar ? "Confirmar Aprobación" : "Confirmar Rechazo"}
-                                </button>
+                                </button>}
                             </div>
                         </div>
                     </div>

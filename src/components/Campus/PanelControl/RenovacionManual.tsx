@@ -9,8 +9,8 @@
  *
  * Todo lo decide el servidor (enrollment/servicio_matricula.py): la pantalla
  * pide una vista previa cada vez que cambia algo y solo deja confirmar cuando
- * el servidor dice que se puede. Si el alumno tiene cuotas vencidas, se avisa
- * y hay que marcar la casilla de confirmación.
+ * el servidor dice que se puede. Si al alumno le faltan pagos, se enseñan; solo
+ * sigue quien tiene el permiso «Renovar con deuda», marcando la confirmación.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -37,7 +37,11 @@ interface VistaPrevia {
   grado: { id_grado: number; nombre: string } | null;
   condicion: string;
   seccion: { id_seccion: number; nombre: string; heredada: boolean } | null;
-  deuda: { al_dia: boolean; cuotas_vencidas: number; monto_vencido: number };
+  deuda: {
+    completo: boolean; cantidad: number; total: number; cantidad_vencida: number;
+    cargos: { id_pago: number; concepto: string; monto: number; vencido: boolean }[];
+  };
+  puede_con_deuda: boolean;
   cobro: { nuevo: boolean; nombre: string; monto: number; vence: string | null; estado: string; exoneracion?: number } | null;
   avisos: string[];
   bloqueo: string | null;
@@ -74,9 +78,11 @@ const COLOR_CONDICION: Record<string, string> = {
   REPITE: "bg-red-50 text-red-700",
 };
 
-export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar, onRenovado }: {
+export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEditar, onCerrar, onRenovado }: {
   abierto: boolean;
   alumnoInicial?: AlumnoParaRenovar | null;
+  /** Año destino ya decidido (el de su solicitud); si no está disponible, el de siempre. */
+  anioInicial?: string;
   puedeEditar: boolean;
   onCerrar: () => void;
   onRenovado: () => void;
@@ -117,12 +123,12 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
       const lista: AnioOpcion[] = datos.anios ?? [];
       setAnios(lista);
       // Por defecto, el primer año que no es el activo (el siguiente); si no hay, el sugerido.
-      setAnio((lista.find((a) => !a.activo)?.id) ?? datos.anio_sugerido ?? "");
+      setAnio(lista.find((a) => a.id === anioInicial)?.id ?? (lista.find((a) => !a.activo)?.id) ?? datos.anio_sugerido ?? "");
       if (rG.ok) setGrados(await rG.json());
     } catch (e) {
       setErrorOpciones(e instanceof Error ? e.message : "No se pudieron cargar los años.");
     }
-  }, []);
+  }, [anioInicial]);
 
   useEffect(() => {
     if (!abierto) return;
@@ -184,6 +190,9 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
 
   useEffect(() => { if (abierto) pedirVista(); }, [abierto, pedirVista]);
 
+  // Lo confirmado es la deuda de este alumno para este año: con otro, se vuelve a pedir.
+  useEffect(() => { setConfirmaDeuda(false); }, [alumno, anio]);
+
   // --- Secciones del grado que se va a usar (el elegido o el calculado)
   const gradoEnUso = idGrado || (vista?.grado ? String(vista.grado.id_grado) : "");
   useEffect(() => {
@@ -204,9 +213,10 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
   // Al cambiar de grado la sección elegida deja de valer.
   const cambiarGrado = (v: string) => { setIdGrado(v); setIdSeccion(""); };
 
-  const tieneDeuda = !!vista && !vista.deuda.al_dia;
+  const tieneDeuda = !!vista && !vista.deuda.completo;
+  const deudaSinPermiso = tieneDeuda && !vista?.puede_con_deuda;
   const puedeConfirmar = puedeEditar && !!vista?.puede_renovar && !cargandoVista && !guardando
-    && (!tieneDeuda || confirmaDeuda);
+    && (!tieneDeuda || (!deudaSinPermiso && confirmaDeuda));
 
   const renovar = async () => {
     if (!alumno || !vista || !puedeConfirmar || guardandoRef.current) return;
@@ -228,8 +238,12 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
       if (!res.ok) {
         const { texto, codigo } = await leerError(res, "No se pudo renovar la matrícula.");
         toast.error(texto);
-        // La situación cambió desde la vista previa (otra deuda, otra matrícula): se recalcula.
-        if (codigo === "DEUDA_POR_CONFIRMAR" || res.status === 409) pedirVista();
+        // La situación cambió desde la vista previa (otra deuda, otra matrícula,
+        // otros permisos): se recalcula y la deuda se vuelve a confirmar.
+        if (res.status === 409 || codigo?.startsWith("DEUDA_")) {
+          setConfirmaDeuda(false);
+          pedirVista();
+        }
         return;
       }
       const datos = await res.json();
@@ -408,14 +422,33 @@ export function RenovacionManual({ abierto, alumnoInicial, puedeEditar, onCerrar
                     )}
 
                     {tieneDeuda && !vista.bloqueo && (
-                      <label className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3 cursor-pointer">
-                        <input type="checkbox" checked={confirmaDeuda} onChange={(e) => setConfirmaDeuda(e.target.checked)}
-                               className="mt-0.5 accent-[#701C32]" />
-                        <span className="text-amber-800 text-xs">
-                          Tiene <strong>{vista.deuda.cuotas_vencidas} cuota{vista.deuda.cuotas_vencidas === 1 ? "" : "s"} vencida{vista.deuda.cuotas_vencidas === 1 ? "" : "s"}</strong> por{" "}
-                          <strong>{soles(vista.deuda.monto_vencido)}</strong>. Confirmo que igual quiero renovar su matrícula.
-                        </span>
-                      </label>
+                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-2">
+                        <p className="font-bold">
+                          Debe {vista.deuda.cantidad} pago{vista.deuda.cantidad === 1 ? "" : "s"} por {soles(vista.deuda.total)}
+                        </p>
+                        <ul className="max-h-36 overflow-y-auto divide-y divide-amber-100 bg-white/70 rounded-lg border border-amber-100">
+                          {vista.deuda.cargos.map((c) => (
+                            <li key={c.id_pago} className="flex justify-between gap-3 px-3 py-1.5">
+                              <span className="min-w-0 break-words">
+                                {c.concepto}{c.vencido && <b className="text-red-600"> · vencido</b>}
+                              </span>
+                              <span className="font-bold shrink-0">{soles(c.monto)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {deudaSinPermiso ? (
+                          <p className="flex items-start gap-2 font-bold text-[#701C32]">
+                            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                            No tienes permiso para renovar alumnos con deuda. Pídeselo a quien administra los permisos del panel.
+                          </p>
+                        ) : (
+                          <label className="flex items-start gap-2 cursor-pointer">
+                            <input type="checkbox" checked={confirmaDeuda} onChange={(e) => setConfirmaDeuda(e.target.checked)}
+                                   disabled={!puedeEditar || guardando} className="mt-0.5 accent-[#701C32]" />
+                            <span>Confirmo que igual quiero renovar su matrícula con esta deuda.</span>
+                          </label>
+                        )}
+                      </div>
                     )}
                   </>
                 )}

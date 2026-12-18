@@ -19,14 +19,16 @@
  *   que no se ofrezca lo que luego se va a rechazar.
  */
 
-export type Accion = "agregar" | "editar" | "eliminar";
+export type Accion = "agregar" | "editar" | "eliminar" | "con_deuda";
 
-export const ACCIONES: Accion[] = ["agregar", "editar", "eliminar"];
+// `con_deuda` es propia de «Renovaciones de Matrícula»: renovar a mano a quien debe.
+export const ACCIONES: Accion[] = ["agregar", "editar", "eliminar", "con_deuda"];
 
 export const NOMBRE_ACCION: Record<Accion, string> = {
   agregar: "Agregar",
   editar: "Editar",
   eliminar: "Eliminar",
+  con_deuda: "Con deuda",
 };
 
 export interface NodoPermiso {
@@ -39,7 +41,7 @@ export interface NodoPermiso {
   /**
    * Nombre propio de cada acción en esta pestaña, cuando «Agregar» a secas no
    * dice qué se agrega. Solo cambia el texto de la casilla; la clave que se
-   * guarda sigue siendo agregar/editar/eliminar.
+   * guarda sigue siendo la de la acción.
    */
   nombresAcciones?: Partial<Record<Accion, string>>;
   /** Qué permite exactamente cada acción (se enseña al pasar el ratón). */
@@ -67,12 +69,20 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
       {
         id: "renovaciones",
         label: "Renovaciones de Matrícula",
-        acciones: ["editar", "eliminar"],
-        nombresAcciones: { editar: "Confirmar renovaciones", eliminar: "Deshacer renovaciones" },
+        acciones: ["editar", "agregar", "con_deuda", "eliminar"],
+        nombresAcciones: {
+          editar: "Confirmar renovaciones",
+          agregar: "Renovar manualmente",
+          con_deuda: "Renovar con deuda",
+          eliminar: "Deshacer renovaciones",
+        },
         ayudaAcciones: {
-          editar: "Aprobar o rechazar las solicitudes de renovación y renovar matrículas a mano.",
+          editar: "Aprobar o rechazar las solicitudes de renovación que envían los alumnos.",
+          agregar: "Renovar la matrícula de un alumno sin que la solicite, con el botón «Renovar manualmente».",
+          con_deuda: "Confirmar una renovación manual aunque al alumno le falten pagos.",
           eliminar: "Anular una renovación ya aprobada: borra la matrícula del año siguiente y su cobro sin pagar.",
         },
+        notaAcciones: "«Renovar con deuda» necesita también «Renovar manualmente»: es la única vía para aceptar a un alumno que debe.",
       },
       { id: "verano", label: "Inscripciones de Verano", acciones: ["editar"] },
       {
@@ -212,7 +222,27 @@ const HEREDADOS: Record<string, Record<string, [string, string]>> = {
 const ACCIONES_HEREDADAS: [string, string, Accion, Accion][] = [
   // «Deshacer renovaciones» empieza como «Confirmar renovaciones».
   ["gestion_estudiantes", "renovaciones", "eliminar", "editar"],
+  // «Renovar manualmente» iba incluido en «Confirmar renovaciones».
+  ["gestion_estudiantes", "renovaciones", "agregar", "editar"],
 ];
+
+/**
+ * Acciones delicadas que nadie recibe sin que se las marquen: al revés que el
+ * resto, lo no configurado es un NO. Espejo de SOLO_SI_SE_MARCA en
+ * app/core/util/permisos.py.
+ */
+const SOLO_SI_SE_MARCA: [string, string, Accion][] = [
+  ["gestion_estudiantes", "renovaciones", "con_deuda"],
+];
+
+/** Acciones que no valen sin otra de su misma pestaña. Espejo de ACCION_REQUIERE en el servidor. */
+const ACCION_REQUIERE: Partial<Record<Accion, Accion>> = { con_deuda: "agregar" };
+
+/** ¿Está marcada a propósito? Ni la pestaña entera en `true` ni su ausencia valen. */
+const marcadaAProposito = (obj: Permisos, modulo: string, pestana: string, accion: Accion): boolean => {
+  const guardada = comoObjeto(comoObjeto(obj[modulo])?.[pestana]);
+  return guardada?.[accion] === true;
+};
 
 /** Los permisos guardados, con las acciones heredadas que falten ya decididas. No usa tieneAcceso. */
 const conAccionesHeredadas = (obj: Permisos): Permisos => {
@@ -256,7 +286,8 @@ const conHeredados = (obj: Permisos): Permisos => {
   return salida;
 };
 
-const esAccion = (clave: string): clave is Accion => (ACCIONES as string[]).includes(clave);
+const esAccion = (clave: string | undefined): clave is Accion =>
+  clave !== undefined && (ACCIONES as string[]).includes(clave);
 
 /**
  * Hijos de un nodo a efectos de guardar y contar. Una pestaña con acciones se
@@ -309,6 +340,14 @@ export const tieneAcceso = (permisos: unknown, ...ruta: string[]): boolean => {
   const obj = comoObjeto(permisos);
   if (!obj) return false;
   if (obj.all === true) return true; // super administrador
+
+  const [modulo, pestana, accion] = ruta;
+  if (esAccion(accion)) {
+    if (SOLO_SI_SE_MARCA.some(([m, p, a]) => m === modulo && p === pestana && a === accion)
+        && !marcadaAProposito(obj, modulo, pestana, accion)) return false;
+    const requisito = ACCION_REQUIERE[accion];
+    if (requisito && !tieneAcceso(obj, modulo, pestana, requisito)) return false;
+  }
 
   // conHeredados pregunta por las pestañas de origen con esta misma función:
   // solo se usa en las que heredan, para no entrar en bucle.
@@ -368,7 +407,8 @@ export const normalizar = (
   nodos: NodoPermiso[] = CATALOGO_PERMISOS
 ): Permisos => {
   const guardados = comoObjeto(permisos) ?? {};
-  const obj = nodos === CATALOGO_PERMISOS ? conHeredados(guardados) : guardados;
+  const raiz = nodos === CATALOGO_PERMISOS;
+  const obj = raiz ? conHeredados(guardados) : guardados;
   const todo = obj.all === true;
   const salida: Permisos = {};
 
@@ -390,6 +430,16 @@ export const normalizar = (
       salida[nodo.id] = coherente(nodo, normalizar(guardado, hijos));
     }
   }
+
+  if (raiz && !todo) {
+    for (const [modulo, pestana, accion] of SOLO_SI_SE_MARCA) {
+      const pestanas = salida[modulo] as Permisos;
+      pestanas[pestana] = {
+        ...(pestanas[pestana] as Permisos),
+        [accion]: tieneAcceso(guardados, modulo, pestana, accion),
+      };
+    }
+  }
   return salida;
 };
 
@@ -400,7 +450,7 @@ export const normalizar = (
  *
  * En una pestaña con acciones: marcar una acción marca también `ver` (no se
  * puede agregar en una pestaña que no se ve), y quitar `ver` quita las
- * acciones.
+ * acciones. Igual con la que necesita otra (ACCION_REQUIERE): van juntas.
  */
 export const establecer = (
   permisos: Permisos,
@@ -427,6 +477,10 @@ export const establecer = (
     let siguiente: Permisos = { ...actual, [hoja]: valor };
     if (hoja === "ver" && !valor) siguiente = coherente(nodo, siguiente);
     if (hoja !== "ver" && valor) siguiente.ver = true;
+    for (const [accion, requisito] of Object.entries(ACCION_REQUIERE)) {
+      if (valor && hoja === accion) siguiente[requisito] = true;
+      if (!valor && hoja === requisito && accion in siguiente) siguiente[accion] = false;
+    }
     return { ...permisos, [clave]: siguiente };
   }
 

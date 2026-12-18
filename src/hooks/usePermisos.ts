@@ -25,7 +25,7 @@ export const usePermisos = () => {
   };
 
   /**
-   * Qué puede hacer en una pestaña: { agregar, editar, eliminar }.
+   * Qué puede hacer en una pestaña: { agregar, editar, eliminar, con_deuda }.
    *
    *   const puede = acciones("gestion_estudiantes", "faltas");
    *   {puede.agregar && <button>Nueva falta</button>}
@@ -40,12 +40,14 @@ export const usePermisos = () => {
    */
   const acciones = (...ruta: string[]): Record<Accion, boolean> => {
     if (!loading && role && role !== "ADMIN") {
-      return { agregar: true, editar: true, eliminar: true };
+      return { agregar: true, editar: true, eliminar: true, con_deuda: true };
     }
     return {
       agregar: tienePermiso(...ruta, "agregar"),
       editar: tienePermiso(...ruta, "editar"),
       eliminar: tienePermiso(...ruta, "eliminar"),
+      // Solo existe en Renovaciones de Matrícula; en las demás pestañas no significa nada.
+      con_deuda: tienePermiso(...ruta, "con_deuda"),
     };
   };
 
