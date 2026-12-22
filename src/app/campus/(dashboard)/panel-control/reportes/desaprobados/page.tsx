@@ -14,17 +14,23 @@ import {
  * Los datos y el Excel salen de la misma función del servidor
  * (app/modules/reportes/desaprobados.py), así que siempre coinciden.
  */
-interface CursoDesaprobado { curso: string; promedio: number; recuperado: boolean }
+interface CursoDesaprobado { curso: string; promedio: number | null; nota: number | null; recuperado: boolean }
+interface Area {
+  nombre: string;
+  /** Año del que la arrastra; null si es de este. */
+  anio: string | null;
+  promedio: number | null; promedio_final: number | null; recuperada: boolean; cursos: CursoDesaprobado[];
+}
 interface Alumno {
   id_alumno: number; dni: string | null; alumno: string | null; seccion: string | null;
-  cursos: CursoDesaprobado[]; anteriores: number;
+  areas: Area[]; opcion: "EXAMEN" | "VERANO" | null;
   situacion: string | null; etiqueta: string | null; retirado: boolean;
 }
 interface Grado {
   id: string; grado: string; nivel: string; matriculados: number; desaprobados: number; alumnos: Alumno[];
 }
 interface Reporte {
-  anio: string; nota_minima: number; evaluado: boolean; en_curso: boolean; con_notas: boolean;
+  anio: string; tipo: string; nota_minima: number; evaluado: boolean; en_curso: boolean; con_notas: boolean;
   matriculados: number; desaprobados: number; repiten: number; nivelacion: number; promovidos: number;
   retirados: number; grados: Grado[];
 }
@@ -37,7 +43,8 @@ const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno
 
 const COLOR_SITUACION: Record<string, string> = {
   REPITE: "bg-red-50 text-red-700",
-  REQUIERE_NIVELACION: "bg-amber-50 text-amber-800",
+  EN_NIVELACION: "bg-amber-50 text-amber-800",
+  NO_RECUPERADO: "bg-red-50 text-red-700",
 };
 
 function Situacion({ alumno }: { alumno: Alumno }) {
@@ -49,31 +56,51 @@ function Situacion({ alumno }: { alumno: Alumno }) {
           {alumno.etiqueta}
         </span>
       )}
+      {alumno.opcion && (
+        <span className={`${insignia} bg-[#093E7A]/10 text-[#093E7A]`}>
+          {alumno.opcion === "EXAMEN" ? "Dará examen" : "Irá a verano"}
+        </span>
+      )}
       {alumno.retirado && <span className={`${insignia} bg-gray-100 text-gray-600`}>Retirado</span>}
       {!alumno.etiqueta && !alumno.retirado && "-"}
     </span>
   );
 }
 
-function Cursos({ alumno }: { alumno: Alumno }) {
+const dosCifras = (n: number) => String(n).padStart(2, "0");
+
+/** Cada área desaprobada con los cursos que se deben de ella. En verano no hay áreas: solo el curso. */
+function Areas({ alumno, porCurso }: { alumno: Alumno; porCurso: boolean }) {
   return (
-    <ul className="flex flex-wrap gap-1.5">
-      {alumno.cursos.map((c) => (
-        <li key={c.curso} className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700">
-          {c.curso} <b className={c.recuperado ? "text-gray-500" : "text-red-700"}>{c.promedio.toFixed(2)}</b>
-          {c.recuperado && <span className="text-green-800"> · recuperado</span>}
+    <ul className="space-y-1.5">
+      {alumno.areas.map((a) => (
+        <li key={`${a.anio ?? ""}${a.nombre}`} className="text-xs text-gray-700">
+          {!porCurso && (
+            <p className="mb-1 font-bold text-gray-800">
+              {a.nombre}{a.anio && ` de ${a.anio}`}{" "}
+              {a.promedio !== null && <span className={a.recuperada ? "text-gray-500" : "text-red-700"}>{dosCifras(a.promedio)}</span>}
+              {a.promedio_final !== null && (
+                <span className={a.recuperada ? "text-green-800" : "text-red-700"}> → {dosCifras(a.promedio_final)}</span>
+              )}
+              {a.recuperada && <span className="text-green-800"> · recuperada</span>}
+            </p>
+          )}
+          <ul className="flex flex-wrap gap-1.5">
+            {a.cursos.map((c) => (
+              <li key={c.curso} className="rounded border border-gray-200 bg-white px-2 py-0.5">
+                {c.curso}{" "}
+                {c.promedio !== null && <b className={c.recuperado ? "text-gray-500" : "text-red-700"}>{c.promedio.toFixed(2)}</b>}
+                {c.nota !== null && <span className="text-[#093E7A]"> · examen {c.nota}</span>}
+              </li>
+            ))}
+          </ul>
         </li>
       ))}
-      {alumno.anteriores > 0 && (
-        <li className="px-1 py-0.5 text-xs text-gray-500">
-          {alumno.cursos.length > 0 && "y "}{plural(alumno.anteriores, "curso", "cursos")} de años anteriores
-        </li>
-      )}
     </ul>
   );
 }
 
-function ListaGrado({ grado, conSituacion }: { grado: Grado; conSituacion: boolean }) {
+function ListaGrado({ grado, conSituacion, porCurso }: { grado: Grado; conSituacion: boolean; porCurso: boolean }) {
   const th = "px-3 py-2 font-bold text-left whitespace-nowrap";
   return (
     <>
@@ -85,7 +112,7 @@ function ListaGrado({ grado, conSituacion }: { grado: Grado; conSituacion: boole
               <th scope="col" className={th}>Apellidos y nombres</th>
               <th scope="col" className={th}>DNI</th>
               <th scope="col" className={th}>Sección</th>
-              <th scope="col" className={th}>Cursos desaprobados</th>
+              <th scope="col" className={th}>{porCurso ? "Cursos desaprobados" : "Áreas desaprobadas y cursos por recuperar"}</th>
               {conSituacion && <th scope="col" className={th}>Situación</th>}
             </tr>
           </thead>
@@ -96,7 +123,7 @@ function ListaGrado({ grado, conSituacion }: { grado: Grado; conSituacion: boole
                 <td className="px-3 py-2 font-semibold text-gray-800 min-w-48">{a.alumno ?? "-"}</td>
                 <td className="px-3 py-2 whitespace-nowrap">{a.dni ?? "-"}</td>
                 <td className="px-3 py-2 whitespace-nowrap">{a.seccion ?? "Sin sección"}</td>
-                <td className="px-3 py-2 w-full"><Cursos alumno={a} /></td>
+                <td className="px-3 py-2 w-full"><Areas alumno={a} porCurso={porCurso} /></td>
                 {conSituacion && <td className="px-3 py-2"><Situacion alumno={a} /></td>}
               </tr>
             ))}
@@ -113,7 +140,7 @@ function ListaGrado({ grado, conSituacion }: { grado: Grado; conSituacion: boole
               {conSituacion && <Situacion alumno={a} />}
             </div>
             <p>DNI {a.dni ?? "-"} · {a.seccion ? `Sección ${a.seccion}` : "Sin sección"}</p>
-            <Cursos alumno={a} />
+            <Areas alumno={a} porCurso={porCurso} />
           </li>
         ))}
       </ul>
@@ -219,11 +246,14 @@ function Contenido() {
           <div className="space-y-4 text-sm text-gray-600">
             <p>
               <b className="text-[#701C32]">{plural(reporte.desaprobados, "alumno", "alumnos")}</b> de{" "}
-              {reporte.matriculados} con al menos un curso por debajo de {reporte.nota_minima}. A los
-              exonerados de Religión no se les cuenta ese curso.
+              {reporte.matriculados} con al menos {reporte.tipo === "VERANO" ? "un curso" : "un área"} por debajo
+              de {reporte.nota_minima}.{" "}
+              {reporte.tipo !== "VERANO" && "Con 1 a 3 áreas se requiere nivelación y con 4 o más se repite; un curso " +
+                "desaprobado no cuenta si su área está aprobada. "}
+              A los exonerados de Religión no se les cuenta ese curso.
               {reporte.promovidos > 0 && (
                 ` ${reporte.promovidos === 1 ? "Uno de ellos pasa" : `${reporte.promovidos} de ellos pasan`} de grado ` +
-                "igualmente: en 1.° de primaria no se repite, y quien recupera sus cursos en verano también pasa."
+                "igualmente: en 1.° de primaria no se repite, y quien recupera sus áreas también pasa."
               )}
             </p>
             {reporte.en_curso && (
@@ -306,7 +336,8 @@ function Contenido() {
                   </h2>
                   {abierto && (
                     <div id={`grado-${g.id}`} className="border-t border-gray-200">
-                      <ListaGrado grado={g} conSituacion={!!reporte?.evaluado || retirados} />
+                      <ListaGrado grado={g} conSituacion={!!reporte?.evaluado || retirados}
+                                  porCurso={reporte.tipo === "VERANO"} />
                     </div>
                   )}
                 </section>
@@ -323,7 +354,7 @@ export default function ReporteDesaprobadosPage() {
     <RoleGuard modulo="reportes" subModulo="desaprobados">
       <div className="min-h-full bg-[#F2F4F7]">
         <Cabecera icono={ClipboardX} titulo="Alumnos Desaprobados"
-                  descripcion="Quién desaprobó cursos en el año, separado por grado, con el promedio de cada curso." />
+                  descripcion="Quién desaprobó áreas en el año, separado por grado, con los cursos que debe de cada una." />
         <div className="max-w-6xl mx-auto p-4 md:p-8"><Contenido /></div>
       </div>
     </RoleGuard>

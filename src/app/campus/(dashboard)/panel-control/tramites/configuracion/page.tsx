@@ -437,7 +437,8 @@ export default function GestionFinancieraPage() {
   const handleEliminarTipoPago = async (id: number) => {
     if (!confirm("¿Estás seguro de eliminar este tipo de pago?")) return;
     try { 
-      await apiFetch(`/finance/tipos-pago/${id}`, { method: "DELETE" }); 
+      const res = await apiFetch(`/finance/tipos-pago/${id}`, { method: "DELETE" });
+      if (!res.ok) { toast.error(await mensajeDeError(res, "Error al eliminar")); return; }
       toast.success("Eliminado correctamente"); 
       fetchTiposPago(); 
     } catch (e) { toast.error("Error al eliminar"); }
@@ -749,9 +750,10 @@ export default function GestionFinancieraPage() {
                             p.categoria === 'MATRICULA' ? 'bg-purple-100 text-purple-700' : 
                             p.categoria === 'VACANTE' ? 'bg-green-100 text-green-700' : 
                             p.categoria === 'MODULO' ? 'bg-orange-100 text-orange-700' : 
+                            p.categoria === 'RECUPERACION' ? 'bg-[#FFF1E3] text-[#701C32]' : 
                             'bg-gray-100 text-gray-700'
                           }`}>
-                            {p.categoria === 'MODULO' ? 'MÓDULO' : p.categoria}
+                            {p.categoria === 'MODULO' ? 'MÓDULO' : p.categoria === 'RECUPERACION' ? 'EXAMEN' : p.categoria}
                           </span>
                         </td>
                         <td className="p-4 font-bold text-gray-800">{p.nombre}</td>
@@ -841,7 +843,8 @@ export default function GestionFinancieraPage() {
                         {cat === 'PENSION' ? 'Pensiones' : 
                          cat === 'MATRICULA' ? 'Matrículas' : 
                          cat === 'VACANTE' ? 'Vacantes' : 
-                         cat === 'MODULO' ? 'Módulos (Libros)' : cat}
+                         cat === 'MODULO' ? 'Módulos (Libros)' : 
+                         cat === 'RECUPERACION' ? 'Exámenes de recuperación' : cat}
                       </option>
                     ))}
                   </select>
@@ -1200,8 +1203,16 @@ export default function GestionFinancieraPage() {
                   <option value="MATRICULA">Matrícula</option>
                   <option value="PENSION">Pensión Mensual</option>
                   <option value="MODULO">Módulos (Libros)</option>
+                  <option value="RECUPERACION">Examen de recuperación</option>
                   <option value="OTRO">Otro (Genérico)</option>
                 </select>
+                {formDataTipoPago.categoria === 'RECUPERACION' && (
+                  <p className="text-xs text-gray-500 mt-1.5">
+                    Precio por curso. El cobro se crea al marcar «Examen» en Gestión de Estudiantes → Recuperación, y vence en
+                    la fecha «Válido Hasta». Con varios cursos, los demás vencen los días anteriores: el BCP no acepta dos
+                    cobros del mismo alumno con la misma fecha.
+                  </p>
+                )}
               </div>
 
               <div>

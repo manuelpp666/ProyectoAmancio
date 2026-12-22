@@ -584,8 +584,8 @@ export default function GestionCursosPage() {
                         </div>
                       )}
                       <p className="col-span-full text-[10px] text-gray-500">
-                        Los <strong>cursos fijos</strong> (por grupo) y <strong>talleres</strong> son para externos o internos sin cursos desaprobados.
-                        La <strong>nivelación</strong> no se configura aquí: son los cursos reales que el alumno desaprobó y retoma en verano.
+                        Los <strong>cursos fijos</strong> (por grupo) y <strong>talleres</strong> son para externos o internos sin áreas desaprobadas.
+                        La <strong>nivelación</strong> no se configura aquí: son los cursos que el alumno debe de cada área desaprobada.
                       </p>
                     </div>
                   )}

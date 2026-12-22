@@ -8,6 +8,9 @@
  *     todo el año que cursa, hasta diciembre, aunque la cuota no haya vencido.
  *   - VERANO: inscripción directa con su pago fijo. No exige estar al día.
  *
+ * Con áreas desaprobadas no se puede inscribir en ninguna: su apoderado tiene
+ * que ir al colegio. Aquí ve qué áreas y cursos son y cómo van sus exámenes.
+ *
  * Son independientes: si las dos inscripciones están abiertas, puede hacer
  * las dos. Cada tarjeta carga por separado, así que si una falla la otra
  * sigue funcionando. El servidor revisa todo de nuevo al enviar.
@@ -41,6 +44,25 @@ interface PagoPendiente {
   vencido: boolean;
 }
 
+interface CursoPorRecuperar {
+  nombre: string;
+  promedio: number | null;
+  nota: number | null;
+  recuperado: boolean;
+  pago: { estado: string; monto: number; vence: string | null; vencido: boolean } | null;
+}
+
+/** Áreas que desaprobó y cómo va su recuperación. */
+interface EstadoRecuperacion {
+  situacion: "EN_NIVELACION" | "NO_RECUPERADO" | "REPITE" | "RECUPERADO";
+  opcion: "EXAMEN" | "VERANO" | null;
+  anio: string;
+  mensaje: string | null;
+  /** No puede inscribirse por internet: se ve en el colegio. */
+  bloquea: boolean;
+  areas: { nombre: string; anio: string | null; recuperada: boolean; cursos: CursoPorRecuperar[] }[];
+}
+
 interface InfoRenovacion {
   /** Ya inscrito en el año siguiente y con esa matrícula sin pagar. */
   matricula_por_pagar?: { concepto: string; monto: number; fecha_vencimiento?: string | null; vencido: boolean } | null;
@@ -57,6 +79,7 @@ interface InfoRenovacion {
   egresa: boolean;
   repite?: boolean;
   condicion_academica?: string | null;
+  recuperacion?: EstadoRecuperacion | null;
   ya_matriculado_destino: boolean;
   puede_solicitar: boolean;
   requiere_reincorporacion?: boolean;
@@ -87,7 +110,6 @@ interface EstadoVerano {
   condicion?: "NORMAL" | "REQUIERE_NIVELACION" | "REPITE";
   elegible?: boolean;
   mensaje?: string;
-  cursos_nivelacion?: CursoVerano[];
   id_grado: number | null;
   grado_nombre: string | null;
   grupo_label?: string | null;
@@ -121,6 +143,49 @@ function Aviso({ tono, icono, children }: {
       <span className="shrink-0 mt-0.5">{icono}</span>
       <div className="min-w-0">{children}</div>
     </div>
+  );
+}
+
+/** Las áreas que desaprobó, sus cursos y cómo van los exámenes de recuperación. */
+function PanelRecuperacion({ r }: { r: EstadoRecuperacion }) {
+  const titulo = r.situacion === "RECUPERADO" ? "Recuperaste todas tus áreas"
+    : r.situacion === "REPITE" ? "Repetirás el año académico"
+      : r.situacion === "NO_RECUPERADO" ? "Te quedaron áreas sin recuperar"
+        : "Tienes áreas por recuperar";
+  const bien = r.situacion === "RECUPERADO";
+  return (
+    <section className={`rounded-2xl border p-5 ${bien ? "bg-green-50 border-green-100" : "bg-[#FFF1E3] border-[#F8EBDD]"}`}>
+      <h2 className={`font-bold flex items-center gap-2 ${bien ? "text-green-800" : "text-[#701C32]"}`}>
+        {bien ? <CheckCircle size={18} className="shrink-0" /> : <AlertCircle size={18} className="shrink-0" />} {titulo}
+      </h2>
+      <p className="mt-1 text-sm text-gray-700">{r.mensaje ?? `Ya aprobaste las áreas que debías del ${r.anio}.`}</p>
+      <div className="mt-4 grid gap-3 md:grid-cols-2">
+        {r.areas.map((a) => (
+          <div key={`${a.anio ?? ""}${a.nombre}`} className="bg-white rounded-xl border border-black/5 overflow-hidden">
+            <p className="px-3 py-2 text-xs font-black text-gray-800 bg-gray-50 flex flex-wrap justify-between gap-x-2">
+              <span>{a.nombre}{a.anio && ` · ${a.anio}`}</span>
+              {a.recuperada && <span className="text-green-700">Recuperada</span>}
+            </p>
+            <ul className="divide-y divide-gray-100">
+              {a.cursos.map((c) => (
+                <li key={c.nombre} className="px-3 py-2 text-xs text-gray-700 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="min-w-0">
+                    {c.nombre}{c.promedio !== null && <> · promedio <b className="text-red-700">{c.promedio.toFixed(2)}</b></>}
+                  </span>
+                  {c.nota !== null ? <b>Examen: {c.nota}</b>
+                    : c.pago?.estado === "PAGADO" ? <b className="text-green-700">Examen pagado</b>
+                      : c.pago ? (
+                        <b className={c.pago.vencido ? "text-red-600" : "text-amber-700"}>
+                          {soles(c.pago.monto)} · {c.pago.vencido ? "venció" : "vence"} el {formatearFecha(c.pago.vence)}
+                        </b>
+                      ) : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -287,7 +352,7 @@ export default function MatriculaPage() {
     setTalleresSelV([]);
     setModalidadVerano(veranoCursos && veranoCursos.fijos.length === 0 && veranoCursos.talleres.length > 0 ? "TALLER" : "CURSOS");
     setModalVerano(true);
-    if (verano?.condicion !== "REQUIERE_NIVELACION" && !veranoCursos) cargarCursosVerano();
+    if (!veranoCursos) cargarCursosVerano();
   };
 
   const handleSolicitar = async (e: React.FormEvent) => {
@@ -323,14 +388,11 @@ export default function MatriculaPage() {
     }
   };
 
-  const esNivelacion = verano?.condicion === "REQUIERE_NIVELACION";
   const fijos = veranoCursos?.fijos ?? [];
   const talleres = veranoCursos?.talleres ?? [];
   const usaCursos = modalidadVerano !== "TALLER";
   const usaTalleres = modalidadVerano !== "CURSOS";
-  const faltaEleccion = !esNivelacion && (
-    (usaCursos && cursosSelV.length === 0) || (usaTalleres && talleresSelV.length === 0)
-  );
+  const faltaEleccion = (usaCursos && cursosSelV.length === 0) || (usaTalleres && talleresSelV.length === 0);
 
   const handleInscribirVerano = async () => {
     if (!id_usuario || !verano?.id_anio_escolar || enviandoVeranoRef.current) return;
@@ -347,9 +409,9 @@ export default function MatriculaPage() {
         body: JSON.stringify({
           id_usuario: Number(id_usuario),
           id_anio_escolar: verano.id_anio_escolar,
-          modalidad: esNivelacion ? "NIVELACION" : modalidadVerano,
-          cursos_ids: esNivelacion || !usaCursos ? [] : cursosSelV,
-          talleres_ids: esNivelacion || !usaTalleres ? [] : talleresSelV,
+          modalidad: modalidadVerano,
+          cursos_ids: usaCursos ? cursosSelV : [],
+          talleres_ids: usaTalleres ? talleresSelV : [],
         })
       });
       if (res.ok) {
@@ -473,6 +535,7 @@ export default function MatriculaPage() {
     const hayVencidos = porPagar.some((p) => p.vencido);
 
     const motivoBloqueo = info.puede_solicitar ? null
+      : info.recuperacion?.bloquea ? "Tu apoderado debe acercarse al colegio"
       : !info.pagos_completos ? `Completa tus pagos${info.anio_pagos ? ` del ${info.anio_pagos}` : ""} para inscribirte`
         : info.inscripcion_estado === "PROXIMAMENTE" ? "Inscripciones aún no abiertas"
           : info.inscripcion_estado === "CERRADA" ? "Inscripciones cerradas"
@@ -496,13 +559,6 @@ export default function MatriculaPage() {
         </div>
 
         <div className="space-y-3 mb-4">
-          {info.repite && (
-            <Aviso tono="rojo" icono={<AlertCircle size={16} className="text-red-500" />}>
-              <span className="font-bold">Repetirás el año académico</span> por desaprobar 4 o más cursos.
-              Tu matrícula quedará en el mismo grado.
-            </Aviso>
-          )}
-
           <VentanaInscripcion estado={info.inscripcion_estado} inicio={info.inscripcion_inicio} fin={info.inscripcion_fin} />
 
           {!info.pagos_completos && (
@@ -609,6 +665,13 @@ export default function MatriculaPage() {
         </Centrado>
       );
     }
+    if (verano.condicion === "REQUIERE_NIVELACION") {
+      return (
+        <Centrado icono={<School size={40} className="text-[#701C32]" />} titulo="Se coordina en el colegio">
+          {verano.mensaje || "Tu apoderado debe acercarse al colegio para elegir entre examen de recuperación y verano."}
+        </Centrado>
+      );
+    }
 
     return (
       <>
@@ -623,17 +686,6 @@ export default function MatriculaPage() {
             inicio={verano.inicio_inscripcion}
             fin={verano.fin_inscripcion}
           />
-          {esNivelacion && (
-            <div className="bg-[#FFF1E3] border border-[#F8EBDD] rounded-xl p-3">
-              <p className="text-xs font-bold text-[#701C32] mb-1">Requiere nivelación</p>
-              <p className="text-[11px] text-gray-600 mb-2">Llevarás en el verano los cursos que tienes desaprobados:</p>
-              <div className="flex flex-wrap gap-1">
-                {(verano.cursos_nivelacion || []).map((c) => (
-                  <span key={c.id_curso} className="px-2 py-0.5 bg-white border border-[#F8EBDD] text-[#701C32] rounded text-[11px] font-bold">{c.nombre}</span>
-                ))}
-              </div>
-            </div>
-          )}
           <Aviso tono="azul" icono={<Wallet size={16} className="text-[#093E7A]" />}>
             Al inscribirte se genera un <strong>pago fijo de verano</strong>; al pagarlo quedas admitido.
             No necesitas estar al día para inscribirte.
@@ -698,6 +750,11 @@ export default function MatriculaPage() {
             )}
           </div>
         </div>
+      )}
+
+      {/* ÁREAS POR RECUPERAR (ya recuperado y matriculado, no hace falta) */}
+      {info?.recuperacion && !(info.recuperacion.situacion === "RECUPERADO" && info.ya_matriculado_destino) && (
+        <PanelRecuperacion r={info.recuperacion} />
       )}
 
       {/* INSCRIPCIONES PARA EL PRÓXIMO AÑO */}
@@ -846,17 +903,7 @@ export default function MatriculaPage() {
             </div>
 
             <div className="p-6 space-y-5 overflow-y-auto">
-              {esNivelacion ? (
-                <div className="bg-[#FFF1E3] border border-[#F8EBDD] rounded-xl p-4">
-                  <p className="text-sm font-bold text-[#701C32] mb-1">Nivelación</p>
-                  <p className="text-xs text-gray-600 mb-2">Te inscribirás para nivelar estos cursos:</p>
-                  <div className="flex flex-wrap gap-1">
-                    {(verano.cursos_nivelacion || []).map((c) => (
-                      <span key={c.id_curso} className="px-2 py-0.5 bg-white border border-[#F8EBDD] text-[#701C32] rounded text-xs font-bold">{c.nombre}</span>
-                    ))}
-                  </div>
-                </div>
-              ) : cargandoCursos ? (
+              {cargandoCursos ? (
                 <div className="flex items-center justify-center py-8"><Loader2 className="animate-spin text-[#093E7A]" size={28} /></div>
               ) : errorCursos ? (
                 <ErrorConReintento mensaje={errorCursos} onReintentar={cargarCursosVerano} />
@@ -925,7 +972,7 @@ export default function MatriculaPage() {
               <button
                 type="button"
                 onClick={handleInscribirVerano}
-                disabled={enviandoVerano || (!esNivelacion && (cargandoCursos || !!errorCursos || faltaEleccion))}
+                disabled={enviandoVerano || cargandoCursos || !!errorCursos || faltaEleccion}
                 className="flex-1 py-3 bg-[#093E7A] text-white font-bold text-sm rounded-xl hover:bg-[#073365] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {enviandoVerano ? <Loader2 className="animate-spin" size={18} /> : <><Send size={15} /> Confirmar inscripción</>}

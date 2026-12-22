@@ -19,16 +19,19 @@
  *   que no se ofrezca lo que luego se va a rechazar.
  */
 
-export type Accion = "agregar" | "editar" | "eliminar" | "con_deuda";
+export type Accion = "agregar" | "editar" | "eliminar" | "con_deuda" | "condicionada" | "repitentes";
 
-// `con_deuda` es propia de «Renovaciones de Matrícula»: renovar a mano a quien debe.
-export const ACCIONES: Accion[] = ["agregar", "editar", "eliminar", "con_deuda"];
+// Las tres últimas son propias de «Renovaciones de Matrícula»: renovar a mano a
+// quien debe, a quien no recuperó todas sus áreas y a quien repite de grado.
+export const ACCIONES: Accion[] = ["agregar", "editar", "eliminar", "con_deuda", "condicionada", "repitentes"];
 
 export const NOMBRE_ACCION: Record<Accion, string> = {
   agregar: "Agregar",
   editar: "Editar",
   eliminar: "Eliminar",
   con_deuda: "Con deuda",
+  condicionada: "Condicionada",
+  repitentes: "Repitentes",
 };
 
 export interface NodoPermiso {
@@ -69,20 +72,36 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
       {
         id: "renovaciones",
         label: "Renovaciones de Matrícula",
-        acciones: ["editar", "agregar", "con_deuda", "eliminar"],
+        acciones: ["editar", "agregar", "con_deuda", "condicionada", "repitentes", "eliminar"],
         nombresAcciones: {
           editar: "Confirmar renovaciones",
           agregar: "Renovar manualmente",
           con_deuda: "Renovar con deuda",
+          condicionada: "Aprobar matrícula condicionada",
+          repitentes: "Renovar a quien repite",
           eliminar: "Deshacer renovaciones",
         },
         ayudaAcciones: {
           editar: "Aprobar o rechazar las solicitudes de renovación que envían los alumnos.",
           agregar: "Renovar la matrícula de un alumno sin que la solicite, con el botón «Renovar manualmente».",
           con_deuda: "Confirmar una renovación manual aunque al alumno le falten pagos.",
+          condicionada: "Pasar de año, con matrícula condicionada, a quien dio su recuperación y le quedó algún área sin aprobar.",
+          repitentes: "Matricular otra vez en el mismo grado a quien desaprobó 4 o más áreas.",
           eliminar: "Anular una renovación ya aprobada: borra la matrícula del año siguiente y su cobro sin pagar.",
         },
-        notaAcciones: "«Renovar con deuda» necesita también «Renovar manualmente»: es la única vía para aceptar a un alumno que debe.",
+        notaAcciones: "«Renovar con deuda», «Aprobar matrícula condicionada» y «Renovar a quien repite» necesitan también «Renovar manualmente»: es la única vía para esos alumnos.",
+      },
+      {
+        // Alumnos en nivelación: qué eligió el padre (examen o verano) y las
+        // notas de los exámenes.
+        id: "recuperacion",
+        label: "Recuperación",
+        acciones: ["editar", "agregar"],
+        nombresAcciones: { editar: "Elegir examen o verano", agregar: "Registrar notas" },
+        ayudaAcciones: {
+          editar: "Marcar lo que decidió el padre. Con «Examen» se crea un cobro por cada curso que debe.",
+          agregar: "Registrar la nota de los exámenes de recuperación que ya están pagados.",
+        },
       },
       { id: "verano", label: "Inscripciones de Verano", acciones: ["editar"] },
       {
@@ -214,6 +233,10 @@ const HEREDADOS: Record<string, Record<string, [string, string]>> = {
     matriculados: ["gestion_estudiantes", "estudiantes"],
     desaprobados: ["gestion_estudiantes", "notas"],
   },
+  // Con acciones: cada una empieza como la del mismo nombre en la de origen.
+  gestion_estudiantes: {
+    recuperacion: ["gestion_estudiantes", "renovaciones"],
+  },
 };
 
 /**
@@ -235,10 +258,16 @@ const ACCIONES_HEREDADAS: [string, string, Accion, Accion][] = [
  */
 const SOLO_SI_SE_MARCA: [string, string, Accion][] = [
   ["gestion_estudiantes", "renovaciones", "con_deuda"],
+  ["gestion_estudiantes", "renovaciones", "condicionada"],
+  ["gestion_estudiantes", "renovaciones", "repitentes"],
 ];
 
 /** Acciones que no valen sin otra de su misma pestaña. Espejo de ACCION_REQUIERE en el servidor. */
-const ACCION_REQUIERE: Partial<Record<Accion, Accion>> = { con_deuda: "agregar" };
+const ACCION_REQUIERE: Partial<Record<Accion, Accion>> = {
+  con_deuda: "agregar",
+  condicionada: "agregar",
+  repitentes: "agregar",
+};
 
 /** ¿Está marcada a propósito? Ni la pestaña entera en `true` ni su ausencia valen. */
 const marcadaAProposito = (obj: Permisos, modulo: string, pestana: string, accion: Accion): boolean => {
@@ -246,7 +275,7 @@ const marcadaAProposito = (obj: Permisos, modulo: string, pestana: string, accio
   return guardada?.[accion] === true;
 };
 
-/** Los permisos guardados, con las acciones heredadas que falten ya decididas. No usa tieneAcceso. */
+/** Los permisos guardados, con las acciones heredadas que falten ya decididas. */
 const conAccionesHeredadas = (obj: Permisos): Permisos => {
   if (obj.all === true) return obj;
   let salida = obj;
@@ -267,12 +296,21 @@ const conAccionesHeredadas = (obj: Permisos): Permisos => {
   return salida;
 };
 
+/** Con qué empieza una pestaña heredada: el `ver` de la de origen y, si tiene acciones, las de allí. */
+const valorHeredado = (obj: Permisos, modulo: string, pestana: string, origen: [string, string]): unknown => {
+  const acciones = CATALOGO_PERMISOS.find((m) => m.id === modulo)?.hijos?.find((p) => p.id === pestana)?.acciones;
+  const ver = accesoEn(obj, origen);
+  if (!acciones?.length) return ver;
+  return { ver, ...Object.fromEntries(acciones.map((a) => [a, accesoEn(obj, [...origen, a])])) };
+};
+
 /** Los permisos guardados, con las pestañas y acciones heredadas que falten ya decididas. */
 const conHeredados = (obj: Permisos): Permisos => {
   if (obj.all === true) return obj;
   let salida = conAccionesHeredadas(obj);
+  const base = salida;
   for (const [modulo, pestanas] of Object.entries(HEREDADOS)) {
-    const rama = obj[modulo];
+    const rama = base[modulo];
     if (typeof rama === "boolean") continue;
     const guardada = (rama && typeof rama === "object" ? rama : {}) as Permisos;
     const faltan = Object.entries(pestanas).filter(([p]) => guardada[p] === undefined);
@@ -281,7 +319,7 @@ const conHeredados = (obj: Permisos): Permisos => {
       ...salida,
       [modulo]: {
         ...guardada,
-        ...Object.fromEntries(faltan.map(([p, origen]) => [p, tieneAcceso(obj, ...origen)])),
+        ...Object.fromEntries(faltan.map(([p, origen]) => [p, valorHeredado(base, modulo, p, origen)])),
       },
     };
   }
@@ -328,6 +366,26 @@ const algunoActivo = (valor: unknown): boolean => {
   return false;
 };
 
+/** Recorre unos permisos que ya tienen decidido lo heredado. */
+const accesoEn = (arbol: Permisos, ruta: string[]): boolean => {
+  let actual: unknown = arbol;
+  for (const clave of ruta) {
+    if (typeof actual === "boolean") return actual; // rama cortada más arriba
+    if (!actual || typeof actual !== "object") return false;
+    const nodo = actual as Permisos;
+    // Una acción exige también poder entrar a la pestaña
+    if (esAccion(clave) && nodo.ver === false) return false;
+    const siguiente = nodo[clave];
+    if (siguiente === undefined) return true; // sin configurar = permitido
+    actual = siguiente;
+  }
+  // La pestaña con acciones se "ve" según su casilla `ver`
+  if (actual && typeof actual === "object" && "ver" in (actual as Permisos)) {
+    return (actual as Permisos).ver !== false;
+  }
+  return algunoActivo(actual);
+};
+
 /**
  * ¿Tiene acceso a esta ruta del catálogo?
  *
@@ -351,24 +409,7 @@ export const tieneAcceso = (permisos: unknown, ...ruta: string[]): boolean => {
     if (requisito && !tieneAcceso(obj, modulo, pestana, requisito)) return false;
   }
 
-  // conHeredados pregunta por las pestañas de origen con esta misma función:
-  // solo se usa en las que heredan, para no entrar en bucle.
-  let actual: unknown = ruta[0] in HEREDADOS ? conHeredados(obj) : conAccionesHeredadas(obj);
-  for (const clave of ruta) {
-    if (typeof actual === "boolean") return actual; // rama cortada más arriba
-    if (!actual || typeof actual !== "object") return false;
-    const nodo = actual as Permisos;
-    // Una acción exige también poder entrar a la pestaña
-    if (esAccion(clave) && nodo.ver === false) return false;
-    const siguiente = nodo[clave];
-    if (siguiente === undefined) return true; // sin configurar = permitido
-    actual = siguiente;
-  }
-  // La pestaña con acciones se "ve" según su casilla `ver`
-  if (actual && typeof actual === "object" && "ver" in (actual as Permisos)) {
-    return (actual as Permisos).ver !== false;
-  }
-  return algunoActivo(actual);
+  return accesoEn(conHeredados(obj), ruta);
 };
 
 /** Objeto con todo el catálogo en true: lo que recibe un administrador nuevo. */

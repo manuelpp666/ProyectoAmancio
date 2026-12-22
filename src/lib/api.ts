@@ -83,6 +83,8 @@ export const mensajeDeError = async (
     const detalle = cuerpo?.detail;
 
     if (typeof detalle === "string" && detalle.trim()) return detalle;
+    // Error de negocio con código, para que la pantalla sepa cuál fue: {codigo, mensaje}
+    if (typeof detalle?.mensaje === "string" && detalle.mensaje.trim()) return detalle.mensaje;
 
     if (Array.isArray(detalle) && detalle.length > 0) {
       const textos = detalle

@@ -11,6 +11,8 @@
  * pide una vista previa cada vez que cambia algo y solo deja confirmar cuando
  * el servidor dice que se puede. Si al alumno le faltan pagos, se enseñan; solo
  * sigue quien tiene el permiso «Renovar con deuda», marcando la confirmación.
+ * Igual si quedará con matrícula condicionada o si repite de grado, cada uno
+ * con su permiso.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -42,6 +44,9 @@ interface VistaPrevia {
     cargos: { id_pago: number; concepto: string; monto: number; vencido: boolean }[];
   };
   puede_con_deuda: boolean;
+  /** Permiso que hace falta por su condición; null si no hace falta ninguno. */
+  permiso_condicion: "condicionada" | "repitentes" | null;
+  puede_condicion: boolean;
   cobro: { nuevo: boolean; nombre: string; monto: number; vence: string | null; estado: string; exoneracion?: number } | null;
   avisos: string[];
   bloqueo: string | null;
@@ -102,6 +107,7 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
   const [idSeccion, setIdSeccion] = useState("");  // "" = la heredada
   const [comentario, setComentario] = useState("");
   const [confirmaDeuda, setConfirmaDeuda] = useState(false);
+  const [confirmaCondicion, setConfirmaCondicion] = useState(false);
 
   const [vista, setVista] = useState<VistaPrevia | null>(null);
   const [cargandoVista, setCargandoVista] = useState(false);
@@ -134,7 +140,7 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
     if (!abierto) return;
     setAlumno(alumnoInicial ?? null);
     setBusqueda(""); setResultados([]);
-    setIdGrado(""); setIdSeccion(""); setComentario(""); setConfirmaDeuda(false);
+    setIdGrado(""); setIdSeccion(""); setComentario(""); setConfirmaDeuda(false); setConfirmaCondicion(false);
     setVista(null); setErrorVista(null);
     cargarOpciones();
   }, [abierto, alumnoInicial, cargarOpciones]);
@@ -190,8 +196,8 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
 
   useEffect(() => { if (abierto) pedirVista(); }, [abierto, pedirVista]);
 
-  // Lo confirmado es la deuda de este alumno para este año: con otro, se vuelve a pedir.
-  useEffect(() => { setConfirmaDeuda(false); }, [alumno, anio]);
+  // Lo confirmado es de este alumno para este año: con otro, se vuelve a pedir.
+  useEffect(() => { setConfirmaDeuda(false); setConfirmaCondicion(false); }, [alumno, anio]);
 
   // --- Secciones del grado que se va a usar (el elegido o el calculado)
   const gradoEnUso = idGrado || (vista?.grado ? String(vista.grado.id_grado) : "");
@@ -215,8 +221,10 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
 
   const tieneDeuda = !!vista && !vista.deuda.completo;
   const deudaSinPermiso = tieneDeuda && !vista?.puede_con_deuda;
+  const pideCondicion = !!vista?.permiso_condicion;
   const puedeConfirmar = puedeEditar && !!vista?.puede_renovar && !cargandoVista && !guardando
-    && (!tieneDeuda || (!deudaSinPermiso && confirmaDeuda));
+    && (!tieneDeuda || (!deudaSinPermiso && confirmaDeuda))
+    && (!pideCondicion || (!!vista?.puede_condicion && confirmaCondicion));
 
   const renovar = async () => {
     if (!alumno || !vista || !puedeConfirmar || guardandoRef.current) return;
@@ -232,6 +240,7 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
           id_grado: idGrado ? Number(idGrado) : null,
           id_seccion: idSeccion ? Number(idSeccion) : null,
           confirmar_deuda: confirmaDeuda,
+          confirmar_condicion: confirmaCondicion,
           comentario: comentario.trim() || null,
         }),
       });
@@ -239,9 +248,10 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
         const { texto, codigo } = await leerError(res, "No se pudo renovar la matrícula.");
         toast.error(texto);
         // La situación cambió desde la vista previa (otra deuda, otra matrícula,
-        // otros permisos): se recalcula y la deuda se vuelve a confirmar.
-        if (res.status === 409 || codigo?.startsWith("DEUDA_")) {
+        // otros permisos): se recalcula y se vuelve a confirmar.
+        if (res.status === 409 || codigo?.startsWith("DEUDA_") || codigo?.startsWith("CONDICION_")) {
           setConfirmaDeuda(false);
+          setConfirmaCondicion(false);
           pedirVista();
         }
         return;
@@ -300,11 +310,11 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
               </div>
             ) : (
               <div className="relative">
-                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <Search size={16} className="absolute left-3 top-[13px] text-gray-400" />
                 <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} autoFocus
                        placeholder="Busca por apellidos, nombres o DNI (mín. 3 letras)"
                        className="w-full pl-9 pr-9 py-2.5 border border-gray-200 rounded-lg text-sm outline-none focus:border-[#093E7A] focus:ring-2 focus:ring-[#093E7A]/15" />
-                {buscando && <Loader2 size={16} className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-gray-400" />}
+                {buscando && <Loader2 size={16} className="absolute right-3 top-[13px] animate-spin text-gray-400" />}
                 {resultados.length > 0 && (
                   <ul className="mt-1 border border-gray-200 rounded-lg divide-y divide-gray-100 max-h-56 overflow-y-auto">
                     {resultados.map((r) => (
@@ -387,9 +397,11 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
                         {vista.anio_destino} · {vista.grado?.nombre ?? "—"}
                         {vista.seccion ? ` «${vista.seccion.nombre}»` : " (sin sección)"}
                       </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${COLOR_CONDICION[vista.condicion] ?? "bg-gray-100 text-gray-600"}`}>
-                        {vista.condicion}
-                      </span>
+                      {!vista.bloqueo && (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${COLOR_CONDICION[vista.condicion] ?? "bg-gray-100 text-gray-600"}`}>
+                          {vista.condicion}
+                        </span>
+                      )}
                     </div>
 
                     {vista.bloqueo && (
@@ -419,6 +431,34 @@ export function RenovacionManual({ abierto, alumnoInicial, anioInicial, puedeEdi
                       <ul className="list-disc pl-5 space-y-1 text-gray-600 text-xs">
                         {vista.avisos.map((a, i) => <li key={i}>{a}</li>)}
                       </ul>
+                    )}
+
+                    {pideCondicion && !vista.bloqueo && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-2">
+                        <p className="font-bold">
+                          {vista.permiso_condicion === "repitentes"
+                            ? "Repite de grado por desaprobar 4 o más áreas"
+                            : "Pasará con matrícula condicionada: no recuperó todas sus áreas"}
+                        </p>
+                        {vista.puede_condicion ? (
+                          <label className="flex items-start gap-2 cursor-pointer">
+                            <input type="checkbox" checked={confirmaCondicion} onChange={(e) => setConfirmaCondicion(e.target.checked)}
+                                   disabled={!puedeEditar || guardando} className="mt-0.5 accent-[#701C32]" />
+                            <span>
+                              {vista.permiso_condicion === "repitentes"
+                                ? "Confirmo que quiero matricularlo otra vez en el mismo grado."
+                                : "Apruebo su matrícula condicionada."}
+                            </span>
+                          </label>
+                        ) : (
+                          <p className="flex items-start gap-2 font-bold text-[#701C32]">
+                            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                            No tienes el permiso «{vista.permiso_condicion === "repitentes"
+                              ? "Renovar a quien repite" : "Aprobar matrícula condicionada"}». Pídeselo a quien administra
+                            los permisos del panel.
+                          </p>
+                        )}
+                      </div>
                     )}
 
                     {tieneDeuda && !vista.bloqueo && (

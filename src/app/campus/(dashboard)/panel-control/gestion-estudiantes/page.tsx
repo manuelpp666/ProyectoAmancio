@@ -13,6 +13,8 @@ import { NotasFinales } from "@/src/components/Campus/PanelControl/NotasFinales"
 import { CatalogoFaltas } from "@/src/components/Campus/PanelControl/CatalogoFaltas";
 import { ReporteAsistencia } from "@/src/components/Campus/ReporteAsistencia";
 import { RenovacionManual, type AlumnoParaRenovar } from "@/src/components/Campus/PanelControl/RenovacionManual";
+import { BuscadorLista, coincideAlumno } from "@/src/components/Campus/PanelControl/BuscadorLista";
+import { Recuperacion } from "@/src/components/Campus/PanelControl/Recuperacion";
 import { DeshacerRenovacion, type SolicitudParaDeshacer } from "@/src/components/Campus/PanelControl/DeshacerRenovacion";
 
 // Pestañas del apartado. Los `id` coinciden con el catálogo de permisos.
@@ -20,11 +22,19 @@ const PESTANAS_ESTUDIANTES = [
     { id: "estudiantes", label: "Estudiantes", icon: "group" },
     { id: "postulantes", label: "Solicitudes de Admisión", icon: "pending_actions" },
     { id: "renovaciones", label: "Renovaciones de Matrícula", icon: "autorenew" },
+    { id: "recuperacion", label: "Recuperación", icon: "history_edu" },
     { id: "verano", label: "Inscripciones de Verano", icon: "wb_sunny" },
     { id: "notas", label: "Notas Finales", icon: "grading" },
     { id: "asistencia", label: "Reporte de Asistencia", icon: "fact_check" },
     { id: "faltas", label: "Catálogo de Faltas", icon: "gavel" },
 ] as const;
+
+/** Situación de fin de año que impide aprobar una renovación desde la lista. */
+const ETIQUETA_SITUACION: Record<string, string> = {
+    EN_NIVELACION: "En nivelación",
+    NO_RECUPERADO: "Le quedaron áreas sin recuperar",
+    REPITE: "Repite de grado",
+};
 
 /**
  * Alumnos que ya forman parte del colegio: se pintan en verde.
@@ -161,70 +171,6 @@ function EstadoAlumno({ alumno }: { alumno: AlumnoBase }) {
                     {c.categoria === "VACANTE" ? "Vacante" : "Matrícula"} {c.vencido ? "vencida" : "pendiente"}
                 </span>
             ))}
-        </div>
-    );
-}
-
-/** Texto comparable: minúsculas, sin tildes ni espacios de más. */
-const normalizarBusqueda = (texto: unknown) =>
-    String(texto ?? "")
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .toLowerCase()
-        .replace(/\s+/g, " ")
-        .trim();
-
-/**
- * ¿La fila coincide con lo buscado? Por DNI (basta un trozo) o por nombre:
- * cada palabra escrita tiene que aparecer, en cualquier orden, así
- * «perez juan» encuentra a «JUAN CARLOS PEREZ».
- */
-function coincideAlumno(nombre: unknown, dni: unknown, buscado: string): boolean {
-    const q = normalizarBusqueda(buscado);
-    if (!q) return true;
-    const soloDigitos = q.replace(/\D/g, "");
-    if (soloDigitos && soloDigitos.length === q.replace(/\s/g, "").length) {
-        return String(dni ?? "").replace(/\D/g, "").includes(soloDigitos);
-    }
-    const texto = `${normalizarBusqueda(nombre)} ${normalizarBusqueda(dni)}`;
-    return q.split(" ").every((palabra) => texto.includes(palabra));
-}
-
-/** Buscador de las listas que ya están cargadas (filtra en la pantalla). */
-function BuscadorLista({ valor, onCambiar, total, visibles }: {
-    valor: string; onCambiar: (v: string) => void; total: number; visibles: number;
-}) {
-    return (
-        <div className="w-full sm:max-w-md">
-            <div className="relative">
-                <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">search</span>
-                <input
-                    type="search"
-                    placeholder="Buscar por nombre o DNI del alumno..."
-                    aria-label="Buscar por nombre o DNI del alumno"
-                    value={valor}
-                    maxLength={80}
-                    onChange={(e) => onCambiar(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Escape") onCambiar(""); }}
-                    className="w-full pl-10 pr-10 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-[#093E7A] outline-none transition-all [&::-webkit-search-cancel-button]:hidden"
-                />
-                {valor && (
-                    <button
-                        type="button"
-                        onClick={() => onCambiar("")}
-                        aria-label="Limpiar búsqueda"
-                        title="Limpiar búsqueda"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-[#701C32] hover:bg-[#FFF1E3] transition-colors"
-                    >
-                        <span className="material-symbols-outlined text-[18px] block">close</span>
-                    </button>
-                )}
-            </div>
-            {valor.trim() && (
-                <p className="mt-1 ml-1 text-[11px] font-bold text-[#617489]" aria-live="polite">
-                    {visibles} de {total} {total === 1 ? "alumno" : "alumnos"}
-                </p>
-            )}
         </div>
     );
 }
@@ -569,9 +515,9 @@ export default function GestionEstudiantesPage() {
             cargarVerano();
             return;
         }
-        // "notas" y "asistencia" se sirven solas: piden sus datos con sus
-        // propios filtros, así que aquí no hay que traer el padrón entero.
-        if (vista === "notas" || vista === "asistencia") return;
+        // Estas se sirven solas: piden sus datos con sus propios filtros, así
+        // que aquí no hay que traer el padrón entero.
+        if (vista === "notas" || vista === "asistencia" || vista === "recuperacion") return;
         const delayDebounceFn = setTimeout(() => {
             cargarDatos();
         }, 300); // 300ms de debounce para no saturar la API mientras escribes
@@ -618,6 +564,14 @@ export default function GestionEstudiantesPage() {
                     toast.warning(detalle.mensaje || "Al alumno le faltan pagos: solo se puede renovar manualmente.");
                     return;
                 }
+                // Está en nivelación, no recuperó o repite, y no se sabía.
+                if (detalle?.codigo === "SITUACION_SOLO_MANUAL") {
+                    setModalDecision((prev) => prev.solicitud
+                        ? { ...prev, solicitud: { ...prev.solicitud, situacion: detalle.situacion } }
+                        : prev);
+                    toast.warning(detalle.mensaje || "Por su situación académica no se puede aprobar desde aquí.");
+                    return;
+                }
             }
             if (!res.ok) {
                 throw new Error(await mensajeDeError(res, "Error al procesar la solicitud"));
@@ -641,6 +595,13 @@ export default function GestionEstudiantesPage() {
     // Se está aprobando una solicitud de alguien a quien le faltan pagos del año.
     const pagosDecision = modalDecision.solicitud?.pagos;
     const faltaPagarRenov = modalDecision.aprobar && !!pagosDecision && !pagosDecision.error && !pagosDecision.completo;
+
+    // Por su situación académica no se aprueba desde aquí: en nivelación todavía
+    // no puede renovar; condicionado o repitente, solo a mano y con su permiso.
+    const situacionDecision = modalDecision.aprobar ? modalDecision.solicitud?.situacion : null;
+    const permisoSituacion = situacionDecision?.codigo === "REPITE" ? puedeRenov.repitentes
+        : situacionDecision?.codigo === "NO_RECUPERADO" ? puedeRenov.condicionada : false;
+    const noSeAprueba = faltaPagarRenov || !!situacionDecision;
 
     // De la solicitud con deuda a la renovación manual, con el alumno y el año ya
     // elegidos. Al renovarlo, su solicitud queda aprobada.
@@ -775,7 +736,7 @@ export default function GestionEstudiantesPage() {
                         {/* Barra de búsqueda + registro dedicado.
                             "notas" queda fuera: esa pestaña trae sus propios
                             filtros, y el buscador de arriba no la afecta. */}
-                        {vista !== "renovaciones" && vista !== "verano" && vista !== "notas" && vista !== "faltas" && vista !== "asistencia" && (
+                        {vista !== "renovaciones" && vista !== "recuperacion" && vista !== "verano" && vista !== "notas" && vista !== "faltas" && vista !== "asistencia" && (
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
                                 <div className="relative w-full sm:max-w-md">
                                     <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">
@@ -882,6 +843,12 @@ export default function GestionEstudiantesPage() {
                                                                         Debe {sol.pagos.cantidad} pago{sol.pagos.cantidad !== 1 ? "s" : ""} · {solesRenov(sol.pagos.total)}
                                                                     </p>
                                                                 ) : null}
+                                                                {sol.situacion && (
+                                                                    <p className={`mt-1 text-[11px] font-bold ${sol.situacion.codigo === "REPITE" ? "text-red-600" : "text-amber-700"}`}
+                                                                       title={sol.situacion.areas || undefined}>
+                                                                        {ETIQUETA_SITUACION[sol.situacion.codigo] ?? "Con áreas por recuperar"}
+                                                                    </p>
+                                                                )}
                                                                 {sol.pagos?.aviso_pension && (
                                                                     <p className="mt-1 text-[11px] font-bold text-amber-700" title={sol.pagos.aviso_pension}>Sin última pensión generada</p>
                                                                 )}
@@ -930,6 +897,8 @@ export default function GestionEstudiantesPage() {
                             <ReporteAsistencia mostrarSelectorAnio />
                         ) : vista === "faltas" ? (
                             <CatalogoFaltas />
+                        ) : vista === "recuperacion" ? (
+                            <Recuperacion />
                         ) : vista === "verano" ? (
                             <div className="space-y-4">
                             <BuscadorLista valor={buscaVerano} onCambiar={setBuscaVerano}
@@ -1253,8 +1222,8 @@ export default function GestionEstudiantesPage() {
                                 {modalDecision.solicitud.grado_actual || "—"} → <b>{modalDecision.solicitud.grado_destino || "—"}</b> · Año {modalDecision.solicitud.anio_destino}
                             </p>
 
-                            {/* Con deuda no se puede aprobar: sobran lo que pasaría, el mensaje y el botón. */}
-                            {faltaPagarRenov ? null : modalDecision.aprobar ? (
+                            {/* Si no se puede aprobar, sobran lo que pasaría, el mensaje y el botón. */}
+                            {noSeAprueba ? null : modalDecision.aprobar ? (
                                 <div className="bg-green-50 border border-green-100 rounded-xl p-3 mb-4 text-xs text-green-800 leading-relaxed">
                                     Al aprobar se registrará automáticamente la matrícula del alumno para el año <b>{modalDecision.solicitud.anio_destino}</b> con la sección de su año anterior si hay cupo. {modalDecision.solicitud.pagos?.exoneracion >= 100
                                         ? <>Está <b>exonerado al 100 %</b>: no se le generará ningún cobro y quedará como ESTUDIANTE.</>
@@ -1276,6 +1245,30 @@ export default function GestionEstudiantesPage() {
                                     {modalDecision.solicitud.pagos.aviso_pension}
                                 </div>
                             )}
+                            {situacionDecision && (
+                                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900 leading-relaxed">
+                                    <p className="font-bold mb-1">{ETIQUETA_SITUACION[situacionDecision.codigo] ?? "Con áreas por recuperar"}</p>
+                                    {situacionDecision.areas && <p>{situacionDecision.areas}.</p>}
+                                    <p className="mt-2">
+                                        {situacionDecision.codigo === "EN_NIVELACION"
+                                            ? <>Todavía no puede renovar: primero tiene que terminar su recuperación, en la pestaña <b>Recuperación</b>.</>
+                                            : situacionDecision.codigo === "REPITE"
+                                            ? <>Solo se acepta desde <b>Renovar manualmente</b>, en el mismo grado{puedeRenov.repitentes ? "." : ", con el permiso «Renovar a quien repite»."}</>
+                                            : <>Solo se acepta desde <b>Renovar manualmente</b>, con matrícula condicionada{puedeRenov.condicionada ? "." : " y con el permiso «Aprobar matrícula condicionada»."}</>}
+                                    </p>
+                                    {permisoSituacion && puedeRenov.agregar && !faltaPagarRenov && (
+                                        <button
+                                            type="button"
+                                            disabled={procesando}
+                                            onClick={renovarAManoSolicitud}
+                                            className="mt-3 w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#701C32] text-white font-bold hover:bg-[#5a1628] transition-colors disabled:opacity-50"
+                                        >
+                                            <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                                            Renovar manualmente
+                                        </button>
+                                    )}
+                                </div>
+                            )}
                             {faltaPagarRenov && (
                                 <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4 text-xs text-amber-900">
                                     <p className="font-bold mb-2">
@@ -1295,7 +1288,7 @@ export default function GestionEstudiantesPage() {
                                         Con deuda no se puede aprobar la solicitud: solo se acepta desde <b>Renovar manualmente</b>
                                         {puedeRenov.con_deuda ? "." : ", con el permiso «Renovar con deuda»."}
                                     </p>
-                                    {puedeRenov.con_deuda && (
+                                    {puedeRenov.con_deuda && (!situacionDecision || permisoSituacion) && (
                                         <button
                                             type="button"
                                             disabled={procesando}
@@ -1309,7 +1302,7 @@ export default function GestionEstudiantesPage() {
                                 </div>
                             )}
 
-                            {!faltaPagarRenov && <>
+                            {!noSeAprueba && <>
                             <label className="block text-xs font-bold text-gray-500 uppercase mb-1">
                                 {modalDecision.aprobar ? "Mensaje para el alumno (opcional)" : "Motivo del rechazo"}
                             </label>
@@ -1326,9 +1319,9 @@ export default function GestionEstudiantesPage() {
                                     onClick={() => setModalDecision({ abierto: false, solicitud: null, aprobar: true })}
                                     className="flex-1 px-4 py-2.5 text-sm font-bold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200"
                                 >
-                                    {faltaPagarRenov ? "Cerrar" : "Cancelar"}
+                                    {noSeAprueba ? "Cerrar" : "Cancelar"}
                                 </button>
-                                {!faltaPagarRenov && <button
+                                {!noSeAprueba && <button
                                     disabled={procesando || (!modalDecision.aprobar && !respuestaAdmin.trim())}
                                     onClick={decidirRenovacion}
                                     className={`flex-1 px-4 py-2.5 text-sm font-bold text-white rounded-lg disabled:opacity-50 flex items-center justify-center gap-2 ${modalDecision.aprobar ? "bg-green-600 hover:bg-green-700" : "bg-red-600 hover:bg-red-700"}`}

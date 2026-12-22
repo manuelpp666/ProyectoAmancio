@@ -759,7 +759,7 @@ export default function GestionAcademicaPage() {
                       <span className="material-symbols-outlined text-[#093E7A] bg-blue-50 rounded-lg p-1.5">grading</span>
                       Nota Mínima Aprobatoria
                     </h4>
-                    <p className="text-xs text-gray-400 mt-1">Umbral para determinar los cursos desaprobados en la evaluación de fin de año.</p>
+                    <p className="text-xs text-gray-400 mt-1">Umbral para saber si un área o un curso está aprobado en la evaluación de fin de año.</p>
                     <div className="mt-3 flex items-end gap-2">
                       <div className="flex-1">
                         <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Nota mínima (0 - 20)</label>
