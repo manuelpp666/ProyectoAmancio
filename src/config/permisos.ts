@@ -145,6 +145,7 @@ export const CATALOGO_PERMISOS: NodoPermiso[] = [
     hijos: [
       { id: "deudores", label: "Lista de Deudores" },
       { id: "matriculados", label: "Estudiantes Matriculados" },
+      { id: "desaprobados", label: "Alumnos Desaprobados" },
     ],
   },
 
@@ -211,6 +212,7 @@ const HEREDADOS: Record<string, Record<string, [string, string]>> = {
   reportes: {
     deudores: ["tramites_finanzas", "conciliacion"],
     matriculados: ["gestion_estudiantes", "estudiantes"],
+    desaprobados: ["gestion_estudiantes", "notas"],
   },
 };
 

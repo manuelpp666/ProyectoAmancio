@@ -19,11 +19,12 @@
  * el PDF, porque el colegio compara las dos cosas.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, FileStack, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch, mensajeDeError } from "@/src/lib/api";
 import { generarPDFLibreta, generarPDFLibretas, type DatosLibreta } from "@/src/lib/pdfLibreta";
+import { AvisoError } from "@/src/components/Reportes/comun";
 import { VisibilidadNotas } from "./VisibilidadNotas";
 
 interface Columna {
@@ -66,6 +67,21 @@ interface Filtros {
 
 const POR_PAGINA = 25;
 
+const SIN_CONEXION = "No hay conexión con el servidor. Revisa tu internet e inténtalo de nuevo.";
+const INESPERADO = "El servidor respondió algo inesperado. Recarga la página.";
+
+const sonFiltros = (d: unknown): d is Filtros => {
+  const f = d as Filtros | null;
+  return !!f && [f.anios, f.secciones, f.bimestres].every(Array.isArray);
+};
+const sonNotas = (d: unknown): d is Respuesta => {
+  const r = d as Respuesta | null;
+  return !!r && Array.isArray(r.columnas) && Array.isArray(r.alumnos);
+};
+
+const anioEsVerano = (f: Filtros | null, anio: string | null) =>
+  f?.anios.find((a) => a.id === anio)?.tipo?.trim().toUpperCase() === "VERANO";
+
 // Escala del colegio. Se usa solo para el color: el número siempre se muestra.
 const color = (n: number) =>
   n >= 18 ? "text-emerald-700 font-bold"
@@ -86,6 +102,9 @@ export function NotasFinales() {
 
   const [datos, setDatos] = useState<Respuesta | null>(null);
   const [cargando, setCargando] = useState(false);
+  const [errorFiltros, setErrorFiltros] = useState<string | null>(null);
+  const [errorNotas, setErrorNotas] = useState<string | null>(null);
+  const [intento, setIntento] = useState(0);   // «Reintentar» vuelve a pedir los filtros
   // id_matricula de la libreta que se está descargando en este momento, para
   // deshabilitar solo ese botón y no toda la tabla.
   const [descargando, setDescargando] = useState<number | null>(null);
@@ -93,21 +112,44 @@ export function NotasFinales() {
   const [lote, setLote] = useState<{ hechas: number; total: number } | null>(null);
 
   // --- opciones de los desplegables ---
+  // Los bimestres y las secciones son de UN año: hay que volver a pedirlos cada
+  // vez que se elige otro. Antes se pedían solo al abrir, y al pasar de 2027
+  // (que aún no tiene notas) a 2026 el filtro de bimestre seguía vacío.
+  const anioPedido = useRef<string | null>(null);
   useEffect(() => {
+    if (anio && anioPedido.current === anio) return;   // ya están los de ese año
+    let vigente = true;
     (async () => {
       try {
-        const res = await apiFetch("/academic/notas-finales/filtros");
-        if (!res.ok) throw new Error();
-        const f: Filtros = await res.json();
+        const res = await apiFetch(
+          `/academic/notas-finales/filtros${anio ? `?anio=${encodeURIComponent(anio)}` : ""}`);
+        if (!res.ok) {
+          const motivo = await mensajeDeError(res, "No se pudieron cargar los filtros");
+          if (vigente) setErrorFiltros(motivo);
+          return;
+        }
+        const f: unknown = await res.json();
+        // Si mientras tanto se eligió otro año, esta respuesta ya no sirve.
+        if (!vigente) return;
+        if (!sonFiltros(f)) { setErrorFiltros(INESPERADO); return; }
+        anioPedido.current = f.anio;
         setFiltros(f);
-        setAnio((a) => a || f.anio || "");
-        // Si el año tiene bimestres, se abre por el primero; en verano no hay.
-        setBimestre((b) => b || (f.bimestres.length ? String(f.bimestres[0]) : ""));
+        if (!anio && f.anio) setAnio(f.anio);
+        // La tabla es siempre de UN bimestre: se queda el que estaba elegido o,
+        // si ese año no lo tiene, el primero. En verano no hay bimestres.
+        const opciones = anioEsVerano(f, f.anio) ? [] : f.bimestres.map(String);
+        setBimestre((previo) => (opciones.includes(previo) ? previo : opciones[0] ?? ""));
       } catch {
-        toast.error("No se pudieron cargar los filtros");
+        if (vigente) setErrorFiltros(SIN_CONEXION);
       }
     })();
-  }, []);
+    return () => { vigente = false; };
+  }, [anio, intento]);
+
+  // Mientras llegan los del año recién elegido no se ofrecen los del anterior,
+  // ni se piden notas: todavía no se sabe de qué bimestre.
+  const delAnio = filtros && filtros.anio === anio ? filtros : null;
+  const listo = !!anio && !!delAnio;
 
   // El buscador de DNI espera a que dejes de escribir, para no lanzar una
   // consulta por cada tecla.
@@ -116,9 +158,15 @@ export function NotasFinales() {
     return () => clearTimeout(t);
   }, [dni]);
 
+  // Si se cambian los filtros rápido, solo vale la última respuesta: si no,
+  // podrían quedar en pantalla las notas de otro bimestre.
+  const peticion = useRef(0);
   const cargar = useCallback(async () => {
-    if (!anio) return;
-    setCargando(true);
+    const mia = ++peticion.current;
+    const vigente = () => mia === peticion.current;
+    setCargando(listo);
+    setErrorNotas(null);
+    if (!listo) return;
     try {
       const p = new URLSearchParams({ anio, pagina: String(pagina), por_pagina: String(POR_PAGINA) });
       if (bimestre) p.append("bimestre", bimestre);
@@ -129,17 +177,20 @@ export function NotasFinales() {
 
       const res = await apiFetch(`/academic/notas-finales?${p.toString()}`);
       if (!res.ok) {
-        const cuerpo = await res.json().catch(() => null);
-        throw new Error(cuerpo?.detail || "No se pudieron cargar las notas");
+        const motivo = await mensajeDeError(res, "No se pudieron cargar las notas");
+        if (vigente()) { setErrorNotas(motivo); setDatos(null); }
+        return;
       }
-      setDatos(await res.json());
-    } catch (e: any) {
-      toast.error(e?.message || "No se pudieron cargar las notas");
-      setDatos(null);
+      const cuerpo: unknown = await res.json();
+      if (!vigente()) return;
+      if (sonNotas(cuerpo)) setDatos(cuerpo);
+      else { setErrorNotas(INESPERADO); setDatos(null); }
+    } catch {
+      if (vigente()) { setErrorNotas(SIN_CONEXION); setDatos(null); }
     } finally {
-      setCargando(false);
+      if (vigente()) setCargando(false);
     }
-  }, [anio, bimestre, nivel, idGrado, idSeccion, dniBuscado, pagina]);
+  }, [listo, anio, bimestre, nivel, idGrado, idSeccion, dniBuscado, pagina]);
 
   useEffect(() => { cargar(); }, [cargar]);
 
@@ -213,8 +264,17 @@ export function NotasFinales() {
   // podría quedar en la página 7 de un resultado que ahora tiene 2.
   const cambiar = (fn: () => void) => { fn(); setPagina(1); };
 
-  const esVerano = datos?.es_verano ?? false;
-  const secciones = filtros?.secciones ?? [];
+  const esVerano = anioEsVerano(filtros, anio);
+  const bimestres = esVerano ? [] : delAnio?.bimestres ?? [];
+  const sinAnios = !!filtros && !filtros.anio;
+  const esperando = cargando || (!listo && !errorFiltros && !sinAnios);
+  const error = errorFiltros ?? errorNotas;
+  const reintentar = () => {
+    if (!errorFiltros) { cargar(); return; }
+    setErrorFiltros(null);
+    setIntento((n) => n + 1);
+  };
+  const secciones = useMemo(() => delAnio?.secciones ?? [], [delAnio]);
 
   const niveles = useMemo(
     () => Array.from(new Set(secciones.map((s) => s.nivel))), [secciones]);
@@ -259,7 +319,8 @@ export function NotasFinales() {
           <Campo etiqueta="Año escolar">
             <select value={anio} className={ENTRADA}
                     onChange={(e) => cambiar(() => {
-                      setAnio(e.target.value); setBimestre(""); setIdGrado(""); setIdSeccion("");
+                      setAnio(e.target.value); setIdGrado(""); setIdSeccion("");
+                      setDatos(null); setErrorFiltros(null);
                     })}>
               {(filtros?.anios ?? []).map((a) => (
                 <option key={a.id} value={a.id}>
@@ -270,10 +331,16 @@ export function NotasFinales() {
           </Campo>
 
           <Campo etiqueta="Bimestre">
-            <select value={bimestre} className={ENTRADA} disabled={esVerano}
+            <select value={bimestres.length ? bimestre : ""} className={ENTRADA}
+                    disabled={!bimestres.length}
                     onChange={(e) => cambiar(() => setBimestre(e.target.value))}>
-              <option value="">{esVerano ? "No aplica en verano" : "Todos"}</option>
-              {(filtros?.bimestres ?? []).map((b) => (
+              {!bimestres.length && (
+                <option value="">
+                  {esVerano ? "No aplica en verano" : delAnio ? "Aún no hay notas"
+                    : errorFiltros || sinAnios ? "No disponible" : "Cargando…"}
+                </option>
+              )}
+              {bimestres.map((b) => (
                 <option key={b} value={b}>{b}º bimestre</option>
               ))}
             </select>
@@ -331,7 +398,7 @@ export function NotasFinales() {
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-black text-gray-700">
-            {cargando ? "Cargando…"
+            {esperando ? "Cargando…"
               : datos ? `${datos.total} estudiante${datos.total !== 1 ? "s" : ""}`
                 : "Sin datos"}
             {datos && !esVerano && bimestre && (
@@ -367,6 +434,16 @@ export function NotasFinales() {
             </div>
           )}
         </div>
+
+        {error && !esperando && (
+          <div className="p-4"><AvisoError mensaje={error} onReintentar={reintentar} /></div>
+        )}
+
+        {sinAnios && !error && (
+          <p className="px-4 py-10 text-center text-sm text-gray-400">
+            Todavía no hay ningún año académico. Créalo en Cursos y Materias, en Estructura Escolar.
+          </p>
+        )}
 
         {!cargando && datos && datos.alumnos.length === 0 && (
           <p className="px-4 py-10 text-center text-sm text-gray-400">

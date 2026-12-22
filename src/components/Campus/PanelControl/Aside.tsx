@@ -50,6 +50,7 @@ const SUB_ACADEMICO: Subapartado[] = [
 const SUB_REPORTES: Subapartado[] = [
   { permiso: "deudores", label: "Lista de Deudores", href: `${BASE}/reportes/deudores` },
   { permiso: "matriculados", label: "Estudiantes Matriculados", href: `${BASE}/reportes/matriculados` },
+  { permiso: "desaprobados", label: "Alumnos Desaprobados", href: `${BASE}/reportes/desaprobados` },
 ];
 
 const SUB_CONTENIDO: Subapartado[] = [
